@@ -13,6 +13,8 @@ const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const EMPTY_ROOM_SECONDS = 60;
 const HEARTBEAT_SECONDS = 20;
 const HELLO_SECONDS = 10;
+/** A room in which nobody has done anything for this long has to make way when all are taken. */
+const IDLE_SECONDS = 600;
 /** Above this many bytes on their way, snapshots wait. */
 const CROWDED_BYTES = 32_768;
 
@@ -21,8 +23,6 @@ const seconds = () => performance.now() / 1000;
 
 export function startServer(config: Config) {
   const rooms = new Map<string, Room>();
-  /** Checking a house takes far longer than checking numbers. */
-  const uploads: Record<Brought, Limiter> = { house: new Limiter(5, 2), numbers: new Limiter(12, 0.5) };
   const published = new PublishedNumbers(config.numbersAddress);
   void published.refresh();
   const http = createServer((request, response) => {
@@ -45,7 +45,8 @@ export function startServer(config: Config) {
     const seat = request.headers['x-seat'];
     const room = rooms.get(code);
     if (request.method !== 'POST' || typeof seat !== 'string' || !room) return answer(404, {});
-    if (!uploads[what as Brought].take()) return answer(429, { issues: ['too many files at once'] });
+    if (!room.mayBring(seat)) return answer(403, { issues: [] });
+    if (!room.takeUpload(what as Brought)) return answer(429, { issues: ['too many files at once'] });
     readText(request, HOUSE_BYTES)
       .then((text) => {
         const issues = text === null ? [`the file is larger than ${HOUSE_BYTES / 1024} KiB`] : room.bring(what as Brought, seat, text);
@@ -62,7 +63,12 @@ export function startServer(config: Config) {
   });
 
   const newRoom = () => {
-    if (rooms.size >= config.maxRooms) return null;
+    if (rooms.size >= config.maxRooms) {
+      const idlest = [...rooms.values()].reduce((a, b) => (b.idleFor(seconds()) > a.idleFor(seconds()) ? b : a));
+      if (idlest.idleFor(seconds()) < IDLE_SECONDS) return null;
+      idlest.close('idle');
+      rooms.delete(idlest.code);
+    }
     let code: string;
     do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
     while (rooms.has(code));
@@ -95,7 +101,7 @@ export function startServer(config: Config) {
       const parsed = clientMessage.safeParse(unpack(data as Buffer));
       if (!parsed.success) return line.close('bad');
       const message = parsed.data;
-      if (place) return place.room.receive(place.id, message);
+      if (place) return place.room.receive(place.id, line, message);
       if (message.t !== 'hello') return line.close('bad');
       if (message.protocol !== PROTOCOL || message.core !== CORE_VERSION) return line.close('version');
       const room = message.room ? rooms.get(message.room) : newRoom();

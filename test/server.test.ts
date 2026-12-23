@@ -101,7 +101,8 @@ describe('server', () => {
       const response = await fetch(`http://${address}/rooms/${room}/numbers`, { method: 'POST', body, headers: { 'x-seat': as, origin: page } });
       return [response.status, ((await response.json()) as { issues?: string[] }).issues];
     };
-    expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([403, []]);
+    // However often somebody else tries, it does not use up what the host may bring.
+    for (let i = 0; i < 20; i++) expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([403, []]);
     expect(await bring({ vacuum: { speed: 400 } })).toEqual([422, ['vacuum.speed: must be from 0.5 to 6']]);
     expect(await bring({ vacuum: { speed: 4 } })).toEqual([200, []]);
     guest.send({ t: 'ready', on: true });
@@ -112,6 +113,35 @@ describe('server', () => {
     expect((await guest.until('start')).numbers).toEqual({ vacuum: { speed: 4 } });
     host.socket.close();
     guest.socket.close();
+  });
+
+  it('gives the room of those who do nothing to those who need one, but never the room of others', async () => {
+    const small = startServer({ port: 0, origins: [page], maxRooms: 1, maxConnections: 20, numbersAddress: '' });
+    await new Promise((done) => small.http.once('listening', done));
+    const usual = address;
+    address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
+    try {
+      const first = connect();
+      await first.opened;
+      first.hello();
+      await first.until('welcome');
+      const second = connect();
+      await second.opened;
+      second.hello();
+      expect((await second.until('bye')).why).toBe('busy');
+      const [room] = small.rooms.values();
+      (room as unknown as { activeAt: number }).activeAt -= 700;
+      const third = connect();
+      await third.opened;
+      third.hello();
+      await third.until('welcome');
+      expect((await first.until('bye')).why).toBe('idle');
+      expect(small.rooms.size).toBe(1);
+      third.socket.close();
+    } finally {
+      address = usual;
+      await small.stop();
+    }
   });
 
   it('turns away other pages, other versions, nonsense and oversized messages', async () => {

@@ -9,6 +9,7 @@
 - **每位玩家收到的資料都不一樣。** 看不到的東西不送。看得到的傢俱用隨機代號，每位玩家各自一套，離開視線後就換新的，所以無法追蹤誰是玩家。
 - **斷線可以接回。** 對戰中斷線的傢俱留在原地，其他人不會知道；60 秒沒回來就出局。
 - **房間只存在記憶體。** 伺服器重開時，進行中的對戰會結束。
+- **閒置的房間會讓出來。** 房間都滿了又有人要開時，10 分鐘沒有任何操作的房間會關掉。
 
 | 檔案 | 內容 |
 |---|---|
@@ -54,6 +55,7 @@ The server decides everything. Players only send what they want to do; the serve
 - **Every player receives different data.** Nothing out of sight is sent. Furniture in sight has random ids of the viewer's own that change once it has left sight, so nobody can track who is a player.
 - **A lost connection can be resumed.** The furniture stays where it is and nobody else is told; after 60 seconds it is out.
 - **Rooms live in memory.** Restarting the server ends running matches.
+- **Idle rooms make way.** When every room is taken and somebody needs one, a room in which nobody has done anything for 10 minutes is closed.
 
 | File | Contents |
 |---|---|

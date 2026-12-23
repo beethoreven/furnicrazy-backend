@@ -45,6 +45,7 @@ describe('published numbers', () => {
       { status: 404, body: 'gone' },
       { status: 200, body: '<html>' },
       { status: 200, body: '' },
+      { status: 200, body: file({ sofa: { speed: 3, hp: 99999 } }) },
     ].entries()) {
       answer = bad;
       await published.refresh(100 * (i + 1));

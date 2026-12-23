@@ -49,6 +49,14 @@ export class Room {
   private endsAt = 0;
   private clock = 0;
   private behind = 0;
+  /** Whose say it was when the match began. Told instead of who has it now, which would show who is away. */
+  private hostAtStart = 0;
+  /** How the last match ended, for whoever comes back while the results are shown. */
+  private results: ServerMessage | null = null;
+  /** When somebody last did something; a page that is merely open does not count. */
+  private activeAt = performance.now() / 1000;
+  /** Checking a house takes far longer than checking numbers. */
+  private readonly uploads: Record<Brought, Limiter> = { house: new Limiter(5, 2), numbers: new Limiter(12, 0.5) };
   /** When the last player left, or null while somebody is here. */
   emptySince: number | null = 0;
 
@@ -87,9 +95,13 @@ export class Room {
     };
     if (!known) this.players.push(player);
     this.emptySince = null;
+    this.activeAt = now;
     line.send({ t: 'welcome', room: this.code, seat: player.seat, you: player.id });
     if (this.match) line.send(this.startMessage());
-    this.tellRoom();
+    if (this.phase === 'results' && this.results) line.send(this.results);
+    // During a match nobody else is to notice that somebody was away.
+    if (this.phase === 'match') this.tellRoom([player]);
+    else this.tellRoom();
     return player.id;
   }
 
@@ -98,13 +110,17 @@ export class Room {
     if (!player || player.line !== line) return;
     player.line = null;
     player.awaySince = now;
+    // Furniture that does nothing would give itself away if the others were told whose it is.
+    if (this.phase === 'match') return;
     player.ready = false;
     this.tellRoom();
   }
 
-  receive(id: number, message: ClientMessage) {
+  receive(id: number, line: Line, message: ClientMessage) {
     const player = this.players.find((p) => p.id === id);
-    if (!player) return;
+    // A connection that was replaced may still have messages on the way.
+    if (!player || player.line !== line) return;
+    if (message.t !== 'in' || message.mx !== 0 || message.my !== 0 || message.press) this.activeAt = this.clock || this.activeAt;
     const isHost = this.host === player;
     switch (message.t) {
       case 'in':
@@ -141,9 +157,17 @@ export class Room {
     }
   }
 
+  /** Whether this is the host, in the lobby. */
+  mayBring = (seat: string) => this.phase === 'lobby' && this.host?.seat === seat;
+  /** False if there were too many files in a short time. */
+  takeUpload = (what: Brought) => this.uploads[what].take();
+  /** For how many seconds nobody has done anything. */
+  idleFor = (now: number) => now - this.activeAt;
+
   /** Takes a file from the host: a house or tuned numbers. Returns what is wrong with it; an empty list means it is in use now. */
   bring(what: Brought, seat: string, text: string): string[] | null {
-    if (this.phase !== 'lobby' || this.host?.seat !== seat) return null;
+    if (!this.mayBring(seat)) return null;
+    this.activeAt = this.clock || this.activeAt;
     if (what === 'house') {
       const { house, issues } = checkedHouse(text);
       if (!house) return issues;
@@ -172,22 +196,18 @@ export class Room {
   }
 
   /** What is chosen is told only to the one who chose it. */
-  private tellRoom() {
-    // So that a room that has been waiting for long starts with the newest numbers as well.
-    if (this.phase === 'lobby') void this.published.refresh();
-    const players = this.players.map((p) => ({ id: p.id, name: p.name, ready: p.ready, host: p === this.host, here: p.line !== null }));
-    // During a match nobody learns who has lost the connection: furniture that does nothing would give itself away.
-    if (this.phase === 'match') for (const p of players) p.here = true;
-    for (const p of this.players)
-      p.line?.send({
-        t: 'room',
-        phase: this.phase,
-        players,
-        settings: this.settings,
-        pick: p.kind,
-        ownHouse: this.ownHouse?.name ?? null,
-        ownNumbers: this.ownNumbers?.name ?? null,
-      });
+  private tellRoom(to = this.players) {
+    const during = this.phase === 'match';
+    const players = this.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      ready: during || p.ready,
+      host: during ? p.id === this.hostAtStart : p === this.host,
+      here: during || p.line !== null,
+    }));
+    const { phase, settings } = this;
+    const brought = { ownHouse: this.ownHouse?.name ?? null, ownNumbers: this.ownNumbers?.name ?? null };
+    for (const p of to) p.line?.send({ t: 'room', phase, players, settings, pick: p.kind, ...brought });
   }
 
   private startMessage(): ServerMessage {
@@ -203,6 +223,7 @@ export class Room {
       { ownHouse: this.ownHouse, numbers: this.settings.numbers === OWN && this.ownNumbers ? this.ownNumbers.numbers : this.published.current },
       randomInt(2 ** 31),
     );
+    this.hostAtStart = this.host?.id ?? 0;
     this.phase = 'match';
     this.endsAt = 0;
     this.behind = 0;
@@ -213,6 +234,7 @@ export class Room {
   private backToLobby() {
     this.phase = 'lobby';
     this.match = null;
+    this.results = null;
     for (const p of this.players) p.ready = false;
     this.tellRoom();
   }
@@ -240,6 +262,8 @@ export class Room {
         this.tick(now);
       }
     } else {
+      // However long a room waits, it starts with the newest numbers.
+      if (this.phase === 'lobby') void this.published.refresh();
       const staying = this.players.filter((p) => !hasLeft(p, now, SECONDS.awayInLobby));
       if (staying.length < this.players.length) {
         this.players = staying;
@@ -261,7 +285,8 @@ export class Room {
     if (now < this.endsAt) return;
     this.phase = 'results';
     const nameOf = (id: number) => this.players.find((p) => p.id === id)?.name ?? '';
-    this.tell({ t: 'over', places: match.places().map((p) => ({ ...p, name: nameOf(p.player) })) });
+    this.results = { t: 'over', places: match.places().map((p) => ({ ...p, name: nameOf(p.player) })) };
+    this.tell(this.results);
     this.match = null;
     this.tellRoom();
   }

@@ -31,8 +31,8 @@ function setUp(names = ['甲', '乙'], published?: PublishedNumbers) {
     }
   };
   const start = () => {
-    for (const c of clients) room.receive(c.id, { t: 'ready', on: true });
-    room.receive(clients[0]!.id, { t: 'start' });
+    for (const c of clients) room.receive(c.id, c, { t: 'ready', on: true });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
   };
   return { room, clients, run, start, time: () => now };
 }
@@ -47,9 +47,9 @@ describe('lobby', () => {
 
   it('tells a pick only to whoever picked', () => {
     const { room, clients } = setUp();
-    room.receive(clients[0]!.id, { t: 'pick', kind: 'sofa' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'sofa' });
     const before = clients[1]!.last('room').pick;
-    room.receive(clients[0]!.id, { t: 'pick', kind: 'fridge' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'fridge' });
     expect(clients[0]!.last('room').pick).toBe('fridge');
     expect(clients[1]!.last('room').pick).toBe(before);
     expect(JSON.stringify(clients[1]!.last('room').players)).not.toContain('fridge');
@@ -57,35 +57,35 @@ describe('lobby', () => {
 
   it('refuses furniture that is not finished', () => {
     const { room, clients } = setUp();
-    room.receive(clients[0]!.id, { t: 'pick', kind: 'sofa' });
-    room.receive(clients[0]!.id, { t: 'pick', kind: 'washer' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'sofa' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'washer' });
     expect(clients[0]!.last('room').pick).toBe('sofa');
   });
 
   it('starts only for the host, with everybody ready', () => {
     const { room, clients } = setUp();
-    room.receive(clients[0]!.id, { t: 'start' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
     expect(clients[0]!.all('start')).toEqual([]);
-    room.receive(clients[1]!.id, { t: 'ready', on: true });
-    room.receive(clients[1]!.id, { t: 'start' });
+    room.receive(clients[1]!.id, clients[1]!, { t: 'ready', on: true });
+    room.receive(clients[1]!.id, clients[1]!, { t: 'start' });
     expect(clients[0]!.all('start')).toEqual([]);
-    room.receive(clients[0]!.id, { t: 'start' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
     expect(clients.map((c) => c.all('start').length)).toEqual([1, 1]);
   });
 
   it('lets only the host change settings, within bounds', () => {
     const { room, clients } = setUp();
-    room.receive(clients[1]!.id, { t: 'setting', id: 'furniture', value: 12 });
+    room.receive(clients[1]!.id, clients[1]!, { t: 'setting', id: 'furniture', value: 12 });
     expect(clients[0]!.last('room').settings.furniture).toBe(30);
-    room.receive(clients[0]!.id, { t: 'setting', id: 'furniture', value: 9999 });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'furniture', value: 9999 });
     expect(clients[1]!.last('room').settings.furniture).toBe(40);
   });
 
   it('plays the mode and the house that the host chose', () => {
     const { room, clients, run, start } = setUp();
-    room.receive(clients[0]!.id, { t: 'setting', id: 'mode', value: 'babies' });
-    room.receive(clients[0]!.id, { t: 'setting', id: 'house', value: 'two_storeys' });
-    room.receive(clients[0]!.id, { t: 'setting', id: 'house', value: 'own' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'mode', value: 'babies' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: 'two_storeys' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: 'own' });
     expect(clients[1]!.last('room').settings).toMatchObject({ mode: 'babies', house: 'two_storeys' });
     start();
     run(1);
@@ -102,14 +102,26 @@ describe('lobby', () => {
   });
 });
 
+describe('a room that nobody uses', () => {
+  it('counts as idle although its pages are open and send empty inputs', () => {
+    const { room, clients, run, start, time } = setUp();
+    start();
+    let seq = 0;
+    run(30, () => room.receive(clients[0]!.id, clients[0]!, { t: 'in', seq: ++seq, mx: 0, my: 0 }));
+    expect(room.idleFor(time())).toBeGreaterThan(28);
+    room.receive(clients[0]!.id, clients[0]!, { t: 'in', seq: ++seq, mx: 1, my: 0 });
+    expect(room.idleFor(time())).toBeLessThan(1);
+  });
+});
+
 describe('leaving on purpose', () => {
   it('frees the place in the lobby at once, and the room when nobody is left', () => {
     const { room, clients, run } = setUp();
-    room.receive(clients[1]!.id, { t: 'leave' });
+    room.receive(clients[1]!.id, clients[1]!, { t: 'leave' });
     run(0.1);
     expect(clients[0]!.last('room').players).toHaveLength(1);
     expect(room.emptySince).toBeNull();
-    room.receive(clients[0]!.id, { t: 'leave' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'leave' });
     run(0.1);
     expect(room.emptySince).not.toBeNull();
   });
@@ -118,11 +130,11 @@ describe('leaving on purpose', () => {
     const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
     start();
     run(0.5);
-    room.receive(clients[1]!.id, { t: 'leave' });
+    room.receive(clients[1]!.id, clients[1]!, { t: 'leave' });
     room.leave(clients[1]!.id, clients[1]!, time());
     run(0.2);
     expect(clients[0]!.last('out')).toMatchObject({ player: clients[1]!.id, left: 2 });
-    room.receive(clients[2]!.id, { t: 'leave' });
+    room.receive(clients[2]!.id, clients[2]!, { t: 'leave' });
     run(4);
     expect(clients[0]!.last('over').places[0]).toMatchObject({ name: '甲', place: 1 });
   });
@@ -138,7 +150,7 @@ describe('match', () => {
     let seq = 0;
     // Four times as many inputs as ticks must not be four times as fast.
     run(1, () => {
-      for (let i = 0; i < 4; i++) room.receive(me.id, { t: 'in', seq: ++seq, mx: 0, my: seq % 240 < 120 ? 1 : -1 });
+      for (let i = 0; i < 4; i++) room.receive(me.id, me, { t: 'in', seq: ++seq, mx: 0, my: seq % 240 < 120 ? 1 : -1 });
     });
     const to = me.last('snap');
     expect(to.ack).toBeGreaterThan(0);
@@ -150,7 +162,7 @@ describe('match', () => {
     start();
     const me = clients[0]!;
     let seq = 0;
-    const send = () => room.receive(me.id, { t: 'in', seq: ++seq, mx: 0, my: 0 });
+    const send = () => room.receive(me.id, me, { t: 'in', seq: ++seq, mx: 0, my: 0 });
     for (let i = 0; i < 5; i++) send();
     run(2, send);
     expect(me.last('snap').spare).toBeGreaterThanOrEqual(4);
@@ -163,14 +175,25 @@ describe('match', () => {
     start();
     run(1);
     const seat = clients[1]!.last('welcome').seat;
+    const heard = clients.map((c) => c.all('room').length);
     room.leave(clients[1]!.id, clients[1]!, time());
-    expect(clients[0]!.last('room').players.every((p) => p.here)).toBe(true);
     run(2);
     const back = new Client();
     expect(room.join(back, 'x', seat, time())).toBe(clients[1]!.id);
     expect(back.all('start')).toHaveLength(1);
+    // Neither going nor coming back is told to anybody, and who comes back does not learn who else is away.
+    room.leave(clients[0]!.id, clients[0]!, time());
+    expect(clients.map((c) => c.all('room').length)).toEqual(heard);
+    const again = new Client();
+    room.leave(back.id || clients[1]!.id, back, time());
+    room.join(again, 'x', seat, time());
+    expect(again.last('room').players.map((p) => [p.here, p.ready, p.host])).toEqual([
+      [true, true, true],
+      [true, true, false],
+      [true, true, false],
+    ]);
     run(0.1);
-    const fresh: Snapshot = back.all('snap')[0]!;
+    const fresh: Snapshot = again.all('snap')[0]!;
     expect(fresh.me).not.toBeNull();
     expect(fresh.on.length).toBeGreaterThan(0);
     expect(room.join(new Client(), 'late', undefined, time())).toBe('started');
@@ -193,13 +216,44 @@ describe('match', () => {
       ['丙', 2],
       ['乙', 3],
     ]);
-    room.receive(clients[0]!.id, { t: 'lobby' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'lobby' });
     expect(clients[0]!.last('room').phase).toBe('lobby');
+  });
+
+  it('can be left from the results by reloading: whoever comes back sees them, and the host can go on', () => {
+    const { room, clients, run, start, time } = setUp();
+    start();
+    run(0.5);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'leave' });
+    run(4);
+    expect(clients[0]!.last('room').phase).toBe('results');
+    room.leave(clients[0]!.id, clients[0]!, time());
+    const back = new Client();
+    room.join(back, 'x', clients[0]!.last('welcome').seat, time());
+    expect(back.last('over').places).toEqual(clients[0]!.last('over').places);
+    expect(back.last('room').phase).toBe('results');
+    room.receive(clients[0]!.id, back, { t: 'lobby' });
+    expect(back.last('room').phase).toBe('lobby');
+  });
+
+  it('does not listen to a connection that was replaced', () => {
+    const { room, clients, run, start, time } = setUp();
+    start();
+    run(0.5);
+    const back = new Client();
+    room.join(back, 'x', clients[0]!.last('welcome').seat, time());
+    room.receive(clients[0]!.id, clients[0]!, { t: 'in', seq: 9999, mx: 1, my: 0 });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'leave' });
+    let seq = 0;
+    run(1, () => room.receive(clients[0]!.id, back, { t: 'in', seq: ++seq, mx: 0, my: 0 }));
+    expect(back.last('snap').ack).toBeGreaterThan(20);
+    expect(back.last('snap').ack).toBeLessThan(100);
+    expect(back.last('snap').me).not.toBeNull();
   });
 
   it('ends when the time that the host has set is up', () => {
     const { room, clients, run, start } = setUp();
-    room.receive(clients[0]!.id, { t: 'setting', id: 'minutes', value: '3' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'minutes', value: '3' });
     start();
     expect(clients[1]!.last('start').seconds).toBe(180);
     run(178);
@@ -233,16 +287,16 @@ describe('match', () => {
 describe('chat', () => {
   it('is cleaned, limited, and the living do not hear the dead', () => {
     const { room, clients, run, start } = setUp(['甲', '乙', '丙']);
-    room.receive(clients[0]!.id, { t: 'chat', text: '  你好\n\u202e<b>x</b>  ' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'chat', text: '  你好\n\u202e<b>x</b>  ' });
     expect(clients[1]!.last('chat')).toEqual({ t: 'chat', from: '甲', text: '你好 <b>x</b>', dead: false });
-    for (let i = 0; i < 20; i++) room.receive(clients[1]!.id, { t: 'chat', text: `${i}` });
+    for (let i = 0; i < 20; i++) room.receive(clients[1]!.id, clients[1]!, { t: 'chat', text: `${i}` });
     expect(clients[0]!.all('chat').filter((m) => m.from === '乙')).toHaveLength(5);
     start();
     run(0.5);
     // Reaches into the match to break one player's furniture.
     (room as unknown as { match: { remove(id: number): void } }).match.remove(clients[2]!.id);
     run(0.2);
-    room.receive(clients[2]!.id, { t: 'chat', text: '他在廚房' });
+    room.receive(clients[2]!.id, clients[2]!, { t: 'chat', text: '他在廚房' });
     expect(clients[2]!.last('chat')).toMatchObject({ text: '他在廚房', dead: true });
     expect(clients[0]!.all('chat').some((m) => m.text === '他在廚房')).toBe(false);
     expect(clients[2]!.last('snap').me).toBeNull();

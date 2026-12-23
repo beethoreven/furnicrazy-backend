@@ -7,7 +7,7 @@ const MOST_BYTES = 65_536;
 
 /**
  * The numbers every match uses unless its host brings others. They come with the program, and newer ones are read from
- * an address, so that they can change without a new version. If they cannot be read, the last ones stay.
+ * an address, so that they can change without a new version. If they cannot be read, or something in them is not allowed, the last ones stay.
  */
 export class PublishedNumbers {
   current: Numbers = PUBLISHED;
@@ -25,8 +25,9 @@ export class PublishedNumbers {
     try {
       const response = await fetch(this.address, { signal: AbortSignal.timeout(PATIENCE_SECONDS * 1000), cache: 'no-store' });
       const text = response.ok ? await response.text() : '';
-      const read = text.length > 0 && text.length <= MOST_BYTES ? readPublished(text) : null;
-      if (!read) return console.warn(`published numbers not used: status ${response.status}`);
+      if (!response.ok || text.length > MOST_BYTES) return console.warn(`published numbers not used: status ${response.status}`);
+      const read = readPublished(text);
+      if (!read.numbers) return console.warn(`published numbers not used: ${read.issues.slice(0, 5).join('; ')}`);
       this.current = read.numbers;
       if (read.skipped.length > 0) console.warn(`published numbers passed over: ${read.skipped.join(', ')}`);
     } catch (error) {
