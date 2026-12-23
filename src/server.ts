@@ -5,7 +5,8 @@ import { clientMessage, CORE_VERSION, HOUSE_BYTES, LIMITS, PROTOCOL, type Farewe
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Config } from './config.ts';
 import { Limiter } from './limiter.ts';
-import { Room, type Line } from './room.ts';
+import { PublishedNumbers } from './numbers.ts';
+import { Room, type Brought, type Line } from './room.ts';
 
 /** Without characters that are easily mistaken for others. */
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -20,7 +21,10 @@ const seconds = () => performance.now() / 1000;
 
 export function startServer(config: Config) {
   const rooms = new Map<string, Room>();
-  const uploads = new Limiter(5, 2);
+  /** Checking a house takes far longer than checking numbers. */
+  const uploads: Record<Brought, Limiter> = { house: new Limiter(5, 2), numbers: new Limiter(12, 0.5) };
+  const published = new PublishedNumbers(config.numbersAddress);
+  void published.refresh();
   const http = createServer((request, response) => {
     const origin = request.headers.origin ?? '';
     const allowed = config.origins.includes(origin);
@@ -35,15 +39,16 @@ export function startServer(config: Config) {
       response.end(JSON.stringify(body));
     };
     if (request.method === 'GET' && request.url === '/health') return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION });
-    const code = /^\/rooms\/([A-Z0-9]{5})\/house$/.exec(request.url ?? '')?.[1];
+    const [, code, what] = /^\/rooms\/([A-Z0-9]{5})\/(house|numbers)$/.exec(request.url ?? '') ?? [];
     if (!code || !allowed) return answer(404, {});
     if (request.method === 'OPTIONS') return answer(204, {});
     const seat = request.headers['x-seat'];
     const room = rooms.get(code);
-    if (request.method !== 'POST' || typeof seat !== 'string' || !room || !uploads.take()) return answer(404, {});
+    if (request.method !== 'POST' || typeof seat !== 'string' || !room) return answer(404, {});
+    if (!uploads[what as Brought].take()) return answer(429, { issues: ['too many files at once'] });
     readText(request, HOUSE_BYTES)
       .then((text) => {
-        const issues = text === null ? [`the file is larger than ${HOUSE_BYTES / 1024} KiB`] : room.bringHouse(seat, text);
+        const issues = text === null ? [`the file is larger than ${HOUSE_BYTES / 1024} KiB`] : room.bring(what as Brought, seat, text);
         answer(issues === null ? 403 : issues.length > 0 ? 422 : 200, { issues: issues ?? [] });
       })
       .catch(() => request.destroy());
@@ -61,7 +66,7 @@ export function startServer(config: Config) {
     let code: string;
     do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
     while (rooms.has(code));
-    const room = new Room(code);
+    const room = new Room(code, published);
     rooms.set(code, room);
     return room;
   };

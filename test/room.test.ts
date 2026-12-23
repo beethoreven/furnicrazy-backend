@@ -1,5 +1,6 @@
 import type { Farewell, ServerMessage, Snapshot } from 'furnicrazy-core/protocol';
 import { describe, expect, it } from 'vitest';
+import { PublishedNumbers } from '../src/numbers.ts';
 import { Room, type Line } from '../src/room.ts';
 
 type Of<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
@@ -14,8 +15,8 @@ class Client implements Line {
   last = <T extends ServerMessage['t']>(t: T) => this.all(t).at(-1)!;
 }
 
-function setUp(names = ['甲', '乙']) {
-  const room = new Room('ABCDE');
+function setUp(names = ['甲', '乙'], published?: PublishedNumbers) {
+  const room = new Room('ABCDE', published);
   const clients = names.map((name) => {
     const c = new Client();
     c.id = room.join(c, name, undefined, 0) as number;
@@ -101,6 +102,32 @@ describe('lobby', () => {
   });
 });
 
+describe('leaving on purpose', () => {
+  it('frees the place in the lobby at once, and the room when nobody is left', () => {
+    const { room, clients, run } = setUp();
+    room.receive(clients[1]!.id, { t: 'leave' });
+    run(0.1);
+    expect(clients[0]!.last('room').players).toHaveLength(1);
+    expect(room.emptySince).toBeNull();
+    room.receive(clients[0]!.id, { t: 'leave' });
+    run(0.1);
+    expect(room.emptySince).not.toBeNull();
+  });
+
+  it('breaks the furniture at once instead of keeping the others waiting', () => {
+    const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
+    start();
+    run(0.5);
+    room.receive(clients[1]!.id, { t: 'leave' });
+    room.leave(clients[1]!.id, clients[1]!, time());
+    run(0.2);
+    expect(clients[0]!.last('out')).toMatchObject({ player: clients[1]!.id, left: 2 });
+    room.receive(clients[2]!.id, { t: 'leave' });
+    run(4);
+    expect(clients[0]!.last('over').places[0]).toMatchObject({ name: '甲', place: 1 });
+  });
+});
+
 describe('match', () => {
   it('moves by inputs, one per tick, and says which it has used', () => {
     const { room, clients, run, start } = setUp();
@@ -168,6 +195,29 @@ describe('match', () => {
     ]);
     room.receive(clients[0]!.id, { t: 'lobby' });
     expect(clients[0]!.last('room').phase).toBe('lobby');
+  });
+
+  it('ends when the time that the host has set is up', () => {
+    const { room, clients, run, start } = setUp();
+    room.receive(clients[0]!.id, { t: 'setting', id: 'minutes', value: '3' });
+    start();
+    expect(clients[1]!.last('start').seconds).toBe(180);
+    run(178);
+    expect(clients[1]!.all('over')).toEqual([]);
+    run(6);
+    expect(clients[1]!.last('over').places.map((p) => p.place)).toEqual([1, 1]);
+  });
+
+  it('is played with the published numbers as they are when it starts', () => {
+    const published = new PublishedNumbers('');
+    const { room, clients, run, start } = setUp(undefined, published);
+    published.current = { sofa: { speed: 1.5 } };
+    start();
+    expect(clients[1]!.last('start').numbers).toEqual({ sofa: { speed: 1.5 } });
+    published.current = { sofa: { speed: 5 } };
+    run(0.5);
+    const { rules } = (room as unknown as { match: { rules: { kinds: Record<string, { speed: number }> } } }).match;
+    expect(rules.kinds.sofa!.speed).toBe(1.5);
   });
 
   it('snapshots contain nothing that tells players from decoys', () => {

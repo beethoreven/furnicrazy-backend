@@ -12,7 +12,7 @@ let server: ReturnType<typeof startServer>;
 let address = '';
 
 beforeAll(async () => {
-  server = startServer({ port: 0, origins: [page], maxRooms: 2, maxConnections: 20 });
+  server = startServer({ port: 0, origins: [page], maxRooms: 8, maxConnections: 20, numbersAddress: '' });
   await new Promise((done) => server.http.once('listening', done));
   address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
 });
@@ -86,6 +86,32 @@ describe('server', () => {
     const last = host.got.findLast((m) => m.t === 'room')!;
     expect(last).toMatchObject({ ownHouse: '我家', settings: { house: 'own' } });
     host.socket.close();
+  });
+
+  it('takes tuned numbers from the host only, and everybody plays with them', async () => {
+    const [host, guest] = [connect(), connect()];
+    await host.opened;
+    host.hello();
+    const { room, seat } = await host.until('welcome');
+    await guest.opened;
+    guest.hello({ room, name: '乙' });
+    const other = await guest.until('welcome');
+    const bring = async (numbers: unknown, as = seat) => {
+      const body = JSON.stringify({ format: 'tuning', formatVersion: 1, name: '快一點', numbers });
+      const response = await fetch(`http://${address}/rooms/${room}/numbers`, { method: 'POST', body, headers: { 'x-seat': as, origin: page } });
+      return [response.status, ((await response.json()) as { issues?: string[] }).issues];
+    };
+    expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([403, []]);
+    expect(await bring({ vacuum: { speed: 400 } })).toEqual([422, ['vacuum.speed: must be from 0.5 to 6']]);
+    expect(await bring({ vacuum: { speed: 4 } })).toEqual([200, []]);
+    guest.send({ t: 'ready', on: true });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(guest.got.findLast((m) => m.t === 'room')).toMatchObject({ ownNumbers: '快一點', settings: { numbers: 'own' } });
+    host.send({ t: 'start' });
+    expect((await host.until('start')).numbers).toEqual({ vacuum: { speed: 4 } });
+    expect((await guest.until('start')).numbers).toEqual({ vacuum: { speed: 4 } });
+    host.socket.close();
+    guest.socket.close();
   });
 
   it('turns away other pages, other versions, nonsense and oversized messages', async () => {

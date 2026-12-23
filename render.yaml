@@ -16,3 +16,6 @@ services:
       # The free plan has a tenth of a processor.
       - key: MAX_ROOMS
         value: "2"
+      # Changes to this file take effect without a new version.
+      - key: NUMBERS_URL
+        value: https://raw.githubusercontent.com/beethoreven/furnicrazy-core/main/content/tuning.json

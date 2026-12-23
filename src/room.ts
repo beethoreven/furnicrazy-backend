@@ -1,10 +1,11 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { TICKS_PER_SECOND, type SceneFile } from 'furnicrazy-core';
-import { allowedValue, classic, OWN_HOUSE, readyFurniture, usualSettings } from 'furnicrazy-core/content';
+import { allowedValue, classic, OWN, readTuning, readyFurniture, usualSettings, type Tuning } from 'furnicrazy-core/content';
 import { checkedHouse } from './house.ts';
 import { LIMITS, type ClientMessage, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
 import { Limiter } from './limiter.ts';
 import { Match, TICKS_PER_SNAPSHOT } from './match.ts';
+import { PublishedNumbers } from './numbers.ts';
 import { cleanText, uniqueName } from './text.ts';
 
 /** The way to one client. */
@@ -22,10 +23,18 @@ interface Player {
   ready: boolean;
   line: Line | null;
   awaySince: number;
+  /** Has left on purpose, so there is nobody to wait for. */
+  gone: boolean;
   chat: Limiter;
 }
 
+/** What the host may bring along as a file. */
+export type Brought = 'house' | 'numbers';
+const MOST_ISSUES = 8;
 const SECONDS = { awayInLobby: 20, awayInMatch: 60, afterLastHit: 3 };
+
+/** `patience`: for how many seconds a lost connection may come back. */
+const hasLeft = (p: Player, now: number, patience: number) => p.gone || (!p.line && now - p.awaySince > patience);
 
 export class Room {
   readonly code: string;
@@ -35,14 +44,17 @@ export class Room {
   private settings = usualSettings();
   private match: Match | null = null;
   private ownHouse: SceneFile | null = null;
+  private ownNumbers: Tuning | null = null;
+  private readonly published: PublishedNumbers;
   private endsAt = 0;
   private clock = 0;
   private behind = 0;
   /** When the last player left, or null while somebody is here. */
   emptySince: number | null = 0;
 
-  constructor(code: string) {
+  constructor(code: string, published = new PublishedNumbers('')) {
     this.code = code;
+    this.published = published;
   }
 
   /** Gives the client a place, or a reason why not. */
@@ -51,6 +63,7 @@ export class Room {
     if (known) {
       known.line?.close('replaced');
       known.line = line;
+      known.gone = false;
       this.match?.resend(known.id);
     } else {
       if (this.phase !== 'lobby') return 'started';
@@ -69,6 +82,7 @@ export class Room {
       ready: false,
       line,
       awaySince: now,
+      gone: false,
       chat: new Limiter(LIMITS.chatBurst, LIMITS.chatSecondsPerMessage),
     };
     if (!known) this.players.push(player);
@@ -85,7 +99,6 @@ export class Room {
     player.line = null;
     player.awaySince = now;
     player.ready = false;
-    if (this.players.every((p) => !p.line)) this.emptySince = now;
     this.tellRoom();
   }
 
@@ -108,8 +121,8 @@ export class Room {
         player.ready = message.on;
         return this.tellRoom();
       case 'setting': {
-        const own = message.id === 'house' && message.value === OWN_HOUSE && this.ownHouse !== null;
-        const value = own ? OWN_HOUSE : allowedValue(message.id, message.value);
+        const brought: Record<string, unknown> = { house: this.ownHouse, numbers: this.ownNumbers };
+        const value = message.value === OWN && brought[message.id] ? OWN : allowedValue(message.id, message.value);
         if (!isHost || this.phase !== 'lobby' || value === null) return;
         this.settings[message.id] = value;
         return this.tellRoom();
@@ -120,18 +133,27 @@ export class Room {
       case 'lobby':
         if (isHost && this.phase === 'results') this.backToLobby();
         return;
+      case 'leave':
+        player.gone = true;
+        return;
       case 'hello':
         return;
     }
   }
 
-  /** Takes a house file from the host. Returns what is wrong with it; an empty list means it is in use now. */
-  bringHouse(seat: string, text: string): string[] | null {
+  /** Takes a file from the host: a house or tuned numbers. Returns what is wrong with it; an empty list means it is in use now. */
+  bring(what: Brought, seat: string, text: string): string[] | null {
     if (this.phase !== 'lobby' || this.host?.seat !== seat) return null;
-    const result = checkedHouse(text);
-    if (!result.house) return result.issues;
-    this.ownHouse = result.house;
-    this.settings.house = OWN_HOUSE;
+    if (what === 'house') {
+      const { house, issues } = checkedHouse(text);
+      if (!house) return issues;
+      this.ownHouse = house;
+    } else {
+      const { tuning, issues } = readTuning(text);
+      if (!tuning) return issues.slice(0, MOST_ISSUES);
+      this.ownNumbers = tuning;
+    }
+    this.settings[what] = OWN;
     this.tellRoom();
     return [];
   }
@@ -151,15 +173,26 @@ export class Room {
 
   /** What is chosen is told only to the one who chose it. */
   private tellRoom() {
+    // So that a room that has been waiting for long starts with the newest numbers as well.
+    if (this.phase === 'lobby') void this.published.refresh();
     const players = this.players.map((p) => ({ id: p.id, name: p.name, ready: p.ready, host: p === this.host, here: p.line !== null }));
     // During a match nobody learns who has lost the connection: furniture that does nothing would give itself away.
     if (this.phase === 'match') for (const p of players) p.here = true;
     for (const p of this.players)
-      p.line?.send({ t: 'room', phase: this.phase, players, settings: this.settings, pick: p.kind, ownHouse: this.ownHouse?.name ?? null });
+      p.line?.send({
+        t: 'room',
+        phase: this.phase,
+        players,
+        settings: this.settings,
+        pick: p.kind,
+        ownHouse: this.ownHouse?.name ?? null,
+        ownNumbers: this.ownNumbers?.name ?? null,
+      });
   }
 
   private startMessage(): ServerMessage {
-    return { t: 'start', scene: this.match!.scene, mode: this.match!.rules.mode.id, hz: TICKS_PER_SECOND, ticksPerSnapshot: TICKS_PER_SNAPSHOT };
+    const { scene, numbers, rules } = this.match!;
+    return { t: 'start', scene, numbers, mode: rules.mode.id, seconds: rules.mode.seconds, hz: TICKS_PER_SECOND, ticksPerSnapshot: TICKS_PER_SNAPSHOT };
   }
 
   private start() {
@@ -167,7 +200,7 @@ export class Room {
     this.match = new Match(
       this.players.map(({ id, kind }) => ({ id, kind })),
       this.settings,
-      this.ownHouse,
+      { ownHouse: this.ownHouse, numbers: this.settings.numbers === OWN && this.ownNumbers ? this.ownNumbers.numbers : this.published.current },
       randomInt(2 ** 31),
     );
     this.phase = 'match';
@@ -199,6 +232,7 @@ export class Room {
   run(now: number) {
     const passed = Math.min(0.25, now - (this.clock || now));
     this.clock = now;
+    this.emptySince = this.players.some((p) => p.line && !p.gone) ? null : (this.emptySince ?? now);
     if (this.phase === 'match') {
       this.behind += passed;
       while (this.behind >= 1 / TICKS_PER_SECOND && this.phase === 'match') {
@@ -206,7 +240,7 @@ export class Room {
         this.tick(now);
       }
     } else {
-      const staying = this.players.filter((p) => p.line || now - p.awaySince < SECONDS.awayInLobby);
+      const staying = this.players.filter((p) => !hasLeft(p, now, SECONDS.awayInLobby));
       if (staying.length < this.players.length) {
         this.players = staying;
         this.tellRoom();
@@ -216,7 +250,7 @@ export class Room {
 
   private tick(now: number) {
     const match = this.match!;
-    for (const p of this.players) if (!p.line && now - p.awaySince > SECONDS.awayInMatch) match.remove(p.id);
+    for (const p of this.players) if (hasLeft(p, now, SECONDS.awayInMatch)) match.remove(p.id);
     match.tick();
     if (match.world.tick % TICKS_PER_SNAPSHOT === 0 || match.world.winners) {
       for (const p of this.players) if (p.line?.isClear()) p.line.send(match.snapshot(p.id));

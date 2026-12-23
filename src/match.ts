@@ -14,7 +14,7 @@ import {
   type World,
   type SceneFile,
 } from 'furnicrazy-core';
-import { houseById, makeRules, modeById, objectRules, OWN_HOUSE, readyFurniture, type SettingValue } from 'furnicrazy-core/content';
+import { houseById, makeRules, modeFor, objectRules, OWN, readyFurniture, type Numbers, type SettingValue } from 'furnicrazy-core/content';
 import type { ClientMessage, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
 import { Projector } from './projector.ts';
 
@@ -59,13 +59,21 @@ function ownBody(body: Body): Body {
 export class Match {
   readonly scene: SceneFile;
   readonly rules: Rules;
+  /** Clients need them to run the same rules. */
+  readonly numbers: Numbers;
   readonly world: World;
   private readonly seats = new Map<number, Seat>();
   private announced = 0;
 
-  constructor(players: { id: number; kind: string }[], settings: Record<string, SettingValue>, ownHouse: SceneFile | null, seed: number) {
-    this.scene = settings.house === OWN_HOUSE && ownHouse ? ownHouse : houseById(String(settings.house));
-    this.rules = makeRules({ ...modeById(String(settings.mode)), furniture: Number(settings.furniture) });
+  constructor(
+    players: { id: number; kind: string }[],
+    settings: Record<string, SettingValue>,
+    { ownHouse, numbers }: { ownHouse: SceneFile | null; numbers: Numbers },
+    seed: number,
+  ) {
+    this.scene = settings.house === OWN && ownHouse ? ownHouse : houseById(String(settings.house));
+    this.numbers = numbers;
+    this.rules = makeRules(modeFor(settings), numbers);
     const scene = compileScene(sceneSchema.parse(this.scene), objectRules);
     const { world, seats } = createMatch(
       scene,

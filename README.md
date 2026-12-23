@@ -16,6 +16,7 @@
 | `src/room.ts` | 等待室、開始與結束、聊天 |
 | `src/match.ts` | 一場對戰 |
 | `src/house.ts` | 檢查玩家自己的房子 |
+| `src/numbers.ts` | 正式的傢俱數值，定期讀最新的一份 |
 | `src/projector.ts` | 每位玩家的代號，以及只送有變化的部分 |
 
 ## 架設 SOP
@@ -36,6 +37,7 @@ npm test
 | `ALLOWED_ORIGINS` | 可以連線的網頁，用逗號分開 | 本機的開發網址 |
 | `MAX_ROOMS` | 最多幾個房間 | `4` |
 | `MAX_CONNECTIONS` | 最多幾條連線 | `64` |
+| `NUMBERS_URL` | 最新的正式數值在哪裡。讀不到就用上一份 | 沒有設定，用套件裡的 |
 
 部署到 Render：在 Render 新增 Blueprint，選這個 repo，會照 `render.yaml` 建立服務。`main` 的檢查通過後自動部署。
 
@@ -59,6 +61,7 @@ The server decides everything. Players only send what they want to do; the serve
 | `src/room.ts` | Lobby, start and end, chat |
 | `src/match.ts` | One match |
 | `src/house.ts` | Checking houses that players bring |
+| `src/numbers.ts` | The published furniture numbers, read anew from time to time |
 | `src/projector.ts` | Ids per player, and sending only what changed |
 
 ## Setup Guide
@@ -79,5 +82,6 @@ To change `furnicrazy-core` at the same time, put it in the folder next to this 
 | `ALLOWED_ORIGINS` | Pages that may connect, separated by commas | local development addresses |
 | `MAX_ROOMS` | Most rooms | `4` |
 | `MAX_CONNECTIONS` | Most connections | `64` |
+| `NUMBERS_URL` | Where the newest published numbers are. If they cannot be read, the last ones stay | unset, those in the package |
 
 To deploy on Render, add a Blueprint there and choose this repository; `render.yaml` describes the service. It deploys by itself once the checks on `main` pass.
