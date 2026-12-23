@@ -80,6 +80,17 @@ describe('lobby', () => {
     expect(clients[1]!.last('room').settings.furniture).toBe(40);
   });
 
+  it('plays the mode and the house that the host chose', () => {
+    const { room, clients, run, start } = setUp();
+    room.receive(clients[0]!.id, { t: 'setting', id: 'mode', value: 'babies' });
+    room.receive(clients[0]!.id, { t: 'setting', id: 'house', value: 'two_storeys' });
+    room.receive(clients[0]!.id, { t: 'setting', id: 'house', value: 'own' });
+    expect(clients[1]!.last('room').settings).toMatchObject({ mode: 'babies', house: 'two_storeys' });
+    start();
+    run(1);
+    expect(clients[1]!.last('start')).toMatchObject({ mode: 'babies', scene: { id: 'two_storeys' } });
+  });
+
   it('holds eight and hands the say on when the host leaves', () => {
     const { room, clients, run } = setUp(['1', '2', '3', '4', '5', '6', '7', '8']);
     expect(room.join(new Client(), '9', undefined, 0)).toBe('full');

@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage } from 'node:http';
 import { Packr } from 'msgpackr';
-import { clientMessage, CORE_VERSION, LIMITS, PROTOCOL, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
+import { clientMessage, CORE_VERSION, HOUSE_BYTES, LIMITS, PROTOCOL, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { Config } from './config.ts';
 import { Limiter } from './limiter.ts';
@@ -20,10 +20,33 @@ const seconds = () => performance.now() / 1000;
 
 export function startServer(config: Config) {
   const rooms = new Map<string, Room>();
+  const uploads = new Limiter(5, 2);
   const http = createServer((request, response) => {
-    const known = request.method === 'GET' && request.url === '/health';
-    response.writeHead(known ? 200 : 404, { 'content-type': 'application/json', 'access-control-allow-origin': '*', 'cache-control': 'no-store' });
-    response.end(known ? JSON.stringify({ ok: true, protocol: PROTOCOL, core: CORE_VERSION }) : '{}');
+    const origin = request.headers.origin ?? '';
+    const allowed = config.origins.includes(origin);
+    const answer = (status: number, body: unknown) => {
+      response.writeHead(status, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'access-control-allow-origin': request.url === '/health' ? '*' : allowed ? origin : 'null',
+        'access-control-allow-headers': 'content-type, x-seat',
+        vary: 'origin',
+      });
+      response.end(JSON.stringify(body));
+    };
+    if (request.method === 'GET' && request.url === '/health') return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION });
+    const code = /^\/rooms\/([A-Z0-9]{5})\/house$/.exec(request.url ?? '')?.[1];
+    if (!code || !allowed) return answer(404, {});
+    if (request.method === 'OPTIONS') return answer(204, {});
+    const seat = request.headers['x-seat'];
+    const room = rooms.get(code);
+    if (request.method !== 'POST' || typeof seat !== 'string' || !room || !uploads.take()) return answer(404, {});
+    readText(request, HOUSE_BYTES)
+      .then((text) => {
+        const issues = text === null ? [`the file is larger than ${HOUSE_BYTES / 1024} KiB`] : room.bringHouse(seat, text);
+        answer(issues === null ? 403 : issues.length > 0 ? 422 : 200, { issues: issues ?? [] });
+      })
+      .catch(() => request.destroy());
   });
   const sockets = new WebSocketServer({
     server: http,
@@ -97,6 +120,19 @@ export function startServer(config: Config) {
       await new Promise((done) => http.close(done));
     },
   };
+}
+
+/** The body of a request, or null if it is too long. */
+async function readText(request: IncomingMessage, most: number): Promise<string | null> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const part of request as AsyncIterable<Buffer>) {
+    size += part.length;
+    // The rest is still taken in, so that the answer can be read.
+    if (size <= most) parts.push(part);
+    else if (size > most * 4) throw new Error('far too long');
+  }
+  return size > most ? null : Buffer.concat(parts).toString('utf8');
 }
 
 function unpack(data: Buffer): unknown {

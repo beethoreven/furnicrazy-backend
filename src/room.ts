@@ -1,6 +1,7 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { TICKS_PER_SECOND } from 'furnicrazy-core';
-import { allowedValue, classic, readyFurniture, usualSettings } from 'furnicrazy-core/content';
+import { TICKS_PER_SECOND, type SceneFile } from 'furnicrazy-core';
+import { allowedValue, classic, OWN_HOUSE, readyFurniture, usualSettings } from 'furnicrazy-core/content';
+import { checkedHouse } from './house.ts';
 import { LIMITS, type ClientMessage, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
 import { Limiter } from './limiter.ts';
 import { Match, TICKS_PER_SNAPSHOT } from './match.ts';
@@ -33,6 +34,7 @@ export class Room {
   private nextId = 1;
   private settings = usualSettings();
   private match: Match | null = null;
+  private ownHouse: SceneFile | null = null;
   private endsAt = 0;
   private clock = 0;
   private behind = 0;
@@ -106,7 +108,8 @@ export class Room {
         player.ready = message.on;
         return this.tellRoom();
       case 'setting': {
-        const value = allowedValue(message.id, message.value);
+        const own = message.id === 'house' && message.value === OWN_HOUSE && this.ownHouse !== null;
+        const value = own ? OWN_HOUSE : allowedValue(message.id, message.value);
         if (!isHost || this.phase !== 'lobby' || value === null) return;
         this.settings[message.id] = value;
         return this.tellRoom();
@@ -120,6 +123,17 @@ export class Room {
       case 'hello':
         return;
     }
+  }
+
+  /** Takes a house file from the host. Returns what is wrong with it; an empty list means it is in use now. */
+  bringHouse(seat: string, text: string): string[] | null {
+    if (this.phase !== 'lobby' || this.host?.seat !== seat) return null;
+    const result = checkedHouse(text);
+    if (!result.house) return result.issues;
+    this.ownHouse = result.house;
+    this.settings.house = OWN_HOUSE;
+    this.tellRoom();
+    return [];
   }
 
   private get host() {
@@ -140,11 +154,12 @@ export class Room {
     const players = this.players.map((p) => ({ id: p.id, name: p.name, ready: p.ready, host: p === this.host, here: p.line !== null }));
     // During a match nobody learns who has lost the connection: furniture that does nothing would give itself away.
     if (this.phase === 'match') for (const p of players) p.here = true;
-    for (const p of this.players) p.line?.send({ t: 'room', phase: this.phase, players, settings: this.settings, pick: p.kind });
+    for (const p of this.players)
+      p.line?.send({ t: 'room', phase: this.phase, players, settings: this.settings, pick: p.kind, ownHouse: this.ownHouse?.name ?? null });
   }
 
   private startMessage(): ServerMessage {
-    return { t: 'start', scene: this.match!.scene, hz: TICKS_PER_SECOND, ticksPerSnapshot: TICKS_PER_SNAPSHOT };
+    return { t: 'start', scene: this.match!.scene, mode: this.match!.rules.mode.id, hz: TICKS_PER_SECOND, ticksPerSnapshot: TICKS_PER_SNAPSHOT };
   }
 
   private start() {
@@ -152,6 +167,7 @@ export class Room {
     this.match = new Match(
       this.players.map(({ id, kind }) => ({ id, kind })),
       this.settings,
+      this.ownHouse,
       randomInt(2 ** 31),
     );
     this.phase = 'match';

@@ -12,8 +12,9 @@ import {
   type Intent,
   type Rules,
   type World,
+  type SceneFile,
 } from 'furnicrazy-core';
-import { classic, demoHouse, makeRules, objectRules, readyFurniture } from 'furnicrazy-core/content';
+import { houseById, makeRules, modeById, objectRules, OWN_HOUSE, readyFurniture, type SettingValue } from 'furnicrazy-core/content';
 import type { ClientMessage, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
 import { Projector } from './projector.ts';
 
@@ -51,14 +52,15 @@ function ownBody(body: Body): Body {
 
 /** One match, from the first tick to the last. Knows players only by number. */
 export class Match {
-  readonly scene = demoHouse;
+  readonly scene: SceneFile;
   readonly rules: Rules;
   readonly world: World;
   private readonly seats = new Map<number, Seat>();
   private announced = 0;
 
-  constructor(players: { id: number; kind: string }[], settings: Record<string, number>, seed: number) {
-    this.rules = makeRules({ ...classic, furniture: settings.furniture ?? classic.furniture });
+  constructor(players: { id: number; kind: string }[], settings: Record<string, SettingValue>, ownHouse: SceneFile | null, seed: number) {
+    this.scene = settings.house === OWN_HOUSE && ownHouse ? ownHouse : houseById(String(settings.house));
+    this.rules = makeRules({ ...modeById(String(settings.mode)), furniture: Number(settings.furniture) });
     const scene = compileScene(sceneSchema.parse(this.scene), objectRules);
     const { world, seats } = createMatch(
       scene,

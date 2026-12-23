@@ -1,6 +1,7 @@
 import type { AddressInfo } from 'node:net';
 import { Packr } from 'msgpackr';
 import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from 'furnicrazy-core/protocol';
+import { houseById } from 'furnicrazy-core/content';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { startServer } from '../src/server.ts';
@@ -65,6 +66,26 @@ describe('server', () => {
     expect(ticks).toBeLessThan(36);
     a.socket.close();
     b.socket.close();
+  });
+
+  it('takes a house from the host only, and says what is wrong with one', async () => {
+    const host = connect();
+    await host.opened;
+    host.hello();
+    const { room, seat } = await host.until('welcome');
+    const bring = async (body: string, as = seat, origin = page) => {
+      const response = await fetch(`http://${address}/rooms/${room}/house`, { method: 'POST', body, headers: { 'x-seat': as, origin } });
+      return [response.status, ((await response.json()) as { issues?: string[] }).issues];
+    };
+    const mine = JSON.stringify({ ...houseById('paper_house'), name: '我家' });
+    expect(await bring(mine, 'someone else')).toEqual([403, []]);
+    expect((await bring(mine, seat, 'https://elsewhere.example'))[0]).toBe(404);
+    expect(await bring('{')).toEqual([422, ['the file is not valid JSON']]);
+    expect((await bring(mine))[0]).toBe(200);
+    await new Promise((r) => setTimeout(r, 50));
+    const last = host.got.findLast((m) => m.t === 'room')!;
+    expect(last).toMatchObject({ ownHouse: '我家', settings: { house: 'own' } });
+    host.socket.close();
   });
 
   it('turns away other pages, other versions, nonsense and oversized messages', async () => {
