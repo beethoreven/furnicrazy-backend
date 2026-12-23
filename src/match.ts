@@ -1,0 +1,178 @@
+import {
+  createMatch,
+  compileScene,
+  describe,
+  facingToStep,
+  sceneSchema,
+  step,
+  toCentimetre,
+  viewOf,
+  type Body,
+  type Debris,
+  type Intent,
+  type Rules,
+  type World,
+} from 'furnicrazy-core';
+import { classic, demoHouse, makeRules, objectRules, readyFurniture } from 'furnicrazy-core/content';
+import type { ClientMessage, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
+import { Projector } from './projector.ts';
+
+export const TICKS_PER_SNAPSHOT = 2;
+/** Inputs that may wait. More would only add delay, and never more than one is used per tick. */
+const MOST_WAITING = 6;
+/** For how many ticks a missing input is taken to be the same as the last one. */
+const BRIDGED_TICKS = 3;
+
+type Input = Extract<ClientMessage, { t: 'in' }>;
+interface Seat {
+  player: number;
+  kind: string;
+  body: number;
+  waiting: Input[];
+  last: Intent;
+  missing: number;
+  ack: number;
+  projector: Projector;
+}
+
+const wireDebris = ({ kind, x, y, z, ux, uy }: Debris): WireDebris => ({
+  kind,
+  x: toCentimetre(x),
+  y: toCentimetre(y),
+  z: toCentimetre(z),
+  facing: facingToStep(ux, uy),
+});
+
+/** A player's own furniture as it may be told to that player: without ids of others. */
+function ownBody(body: Body): Body {
+  const actor = body.actor!;
+  return { ...body, id: 0, actor: { ...actor, action: actor.action && { ...actor.action, hits: {} } } };
+}
+
+/** One match, from the first tick to the last. Knows players only by number. */
+export class Match {
+  readonly scene = demoHouse;
+  readonly rules: Rules;
+  readonly world: World;
+  private readonly seats = new Map<number, Seat>();
+  private announced = 0;
+
+  constructor(players: { id: number; kind: string }[], settings: Record<string, number>, seed: number) {
+    this.rules = makeRules({ ...classic, furniture: settings.furniture ?? classic.furniture });
+    const scene = compileScene(sceneSchema.parse(this.scene), objectRules);
+    const { world, seats } = createMatch(
+      scene,
+      this.rules,
+      players.map((p) => p.kind),
+      readyFurniture(),
+      seed,
+    );
+    this.world = world;
+    players.forEach((p, i) => {
+      this.seats.set(p.id, {
+        player: p.id,
+        kind: p.kind,
+        body: seats[i]!,
+        waiting: [],
+        last: { mx: 0, my: 0 },
+        missing: 0,
+        ack: 0,
+        projector: new Projector(),
+      });
+    });
+  }
+
+  input(player: number, message: Input) {
+    const seat = this.seats.get(player);
+    if (!seat || message.seq <= (seat.waiting.at(-1)?.seq ?? seat.ack)) return;
+    seat.waiting.push(message);
+    if (seat.waiting.length > MOST_WAITING) seat.waiting.shift();
+  }
+
+  tick() {
+    const intents = new Map<number, Intent>();
+    for (const seat of this.seats.values()) intents.set(seat.body, this.nextIntent(seat));
+    step(this.world, this.rules, intents);
+  }
+
+  private nextIntent(seat: Seat): Intent {
+    const next = seat.waiting.shift();
+    if (next) {
+      const { mx, my, press } = next;
+      seat.ack = next.seq;
+      seat.missing = 0;
+      seat.last = { mx, my };
+      return press ? { mx, my, press } : { mx, my };
+    }
+    return ++seat.missing <= BRIDGED_TICKS ? seat.last : { mx: 0, my: 0 };
+  }
+
+  private bodyOf(player: number) {
+    const id = this.seats.get(player)?.body;
+    return this.world.bodies.find((b) => b.id === id);
+  }
+
+  isAlive = (player: number) => this.bodyOf(player) !== undefined;
+
+  /** Everything `player` may know now. Whoever is out sees the whole house, but still not which furniture is a player. */
+  snapshot(player: number): Snapshot {
+    const seat = this.seats.get(player)!;
+    const { world, rules } = this;
+    const body = this.bodyOf(player);
+    const view = body && viewOf(world, rules, body);
+    const bodies = view ? view.bodies : world.bodies.map((b) => describe(world, rules, b));
+    const { on, off } = seat.projector.update(bodies, world.tick, world.hz);
+    return {
+      t: 'snap',
+      tick: world.tick,
+      ack: seat.ack,
+      me: body ? ownBody(body) : null,
+      on,
+      off,
+      debris: (view ? view.debris : world.debris).map(wireDebris),
+      movers: (view ? view.movers : world.movers).map(({ id, open }) => [id, open]),
+    };
+  }
+
+  /** The next snapshot tells `player` everything again. */
+  resend(player: number) {
+    const seat = this.seats.get(player);
+    if (!seat) return;
+    seat.projector.forget();
+    seat.waiting = [];
+    seat.ack = 0;
+  }
+
+  /** Takes a player out who is not coming back. */
+  remove(player: number) {
+    const body = this.bodyOf(player);
+    if (body) this.world.damage.push({ to: body.id, by: 0, amount: Number.MAX_SAFE_INTEGER, cause: 'left' });
+  }
+
+  /** Players whose furniture broke since the last call. */
+  newlyOut(): number[] {
+    const out = this.world.out.flat();
+    const fresh = out.slice(this.announced);
+    this.announced = out.length;
+    return fresh.map((id) => this.playerOf(id));
+  }
+
+  private playerOf = (body: number) => [...this.seats.values()].find((s) => s.body === body)!.player;
+
+  get left() {
+    return this.world.bodies.filter((b) => b.actor).length;
+  }
+
+  /** Final places, best first; those who went out together share one. */
+  places(): { player: number; kind: string; place: number }[] {
+    const groups = [...this.world.out].reverse();
+    const winners = this.world.bodies.filter((b) => b.actor).map((b) => b.id);
+    if (winners.length > 0) groups.unshift(winners);
+    let place = 1;
+    return groups.flatMap((group) => {
+      const shared = group.map((id) => ({ player: this.playerOf(id), kind: this.seats.get(this.playerOf(id))!.kind, place }));
+      place += group.length;
+      return shared;
+    });
+  }
+}

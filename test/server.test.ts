@@ -1,0 +1,94 @@
+import type { AddressInfo } from 'node:net';
+import { Packr } from 'msgpackr';
+import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from 'furnicrazy-core/protocol';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { startServer } from '../src/server.ts';
+
+const packr = new Packr({ useRecords: false });
+const page = 'http://localhost:5173';
+let server: ReturnType<typeof startServer>;
+let address = '';
+
+beforeAll(async () => {
+  server = startServer({ port: 0, origins: [page], maxRooms: 2, maxConnections: 20 });
+  await new Promise((done) => server.http.once('listening', done));
+  address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
+});
+afterAll(() => server.stop());
+
+function connect(origin = page) {
+  const socket = new WebSocket(`ws://${address}/ws`, { origin });
+  const got: ServerMessage[] = [];
+  socket.on('message', (data) => got.push(packr.unpack(data as Buffer)));
+  const until = async <T extends ServerMessage['t']>(t: T, seconds = 3) => {
+    for (let i = 0; i < seconds * 100; i++) {
+      const found = got.findLast((m) => m.t === t);
+      if (found) return found as Extract<ServerMessage, { t: T }>;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`no "${t}" in ${JSON.stringify(got.map((m) => m.t))}`);
+  };
+  const opened = new Promise<boolean>((done) => {
+    socket.on('open', () => done(true));
+    socket.on('error', () => done(false));
+  });
+  const send = (message: ClientMessage) => socket.send(packr.pack(message));
+  const hello = (more: Partial<Extract<ClientMessage, { t: 'hello' }>> = {}) =>
+    send({ t: 'hello', protocol: PROTOCOL, core: CORE_VERSION, name: '甲', ...more });
+  return { socket, got, until, opened, send, hello };
+}
+
+describe('server', () => {
+  it('answers whether it is awake', async () => {
+    const response = await fetch(`http://${address}/health`);
+    expect(await response.json()).toMatchObject({ ok: true, core: CORE_VERSION });
+  });
+
+  it('plays a match between two real connections', async () => {
+    const a = connect();
+    const b = connect();
+    expect(await a.opened).toBe(true);
+    a.hello();
+    const { room } = await a.until('welcome');
+    expect(await b.opened).toBe(true);
+    b.hello({ room, name: '乙' });
+    await b.until('welcome');
+    b.send({ t: 'ready', on: true });
+    await new Promise((r) => setTimeout(r, 50));
+    a.send({ t: 'start' });
+    await Promise.all([a.until('start'), b.until('start')]);
+    const before = (await a.until('snap')).tick;
+    await new Promise((r) => setTimeout(r, 1000));
+    const ticks = (await a.until('snap')).tick - before;
+    expect(ticks).toBeGreaterThan(24);
+    expect(ticks).toBeLessThan(36);
+    a.socket.close();
+    b.socket.close();
+  });
+
+  it('turns away other pages, other versions, nonsense and oversized messages', async () => {
+    expect(await connect('https://elsewhere.example').opened).toBe(false);
+
+    const old = connect();
+    await old.opened;
+    old.hello({ core: '0.0.1' });
+    expect((await old.until('bye')).why).toBe('version');
+
+    const lost = connect();
+    await lost.opened;
+    lost.hello({ room: 'ZZZZZ' });
+    expect((await lost.until('bye')).why).toBe('unknown_room');
+
+    const odd = connect();
+    await odd.opened;
+    odd.socket.send(Buffer.from([0xc1, 0xff, 0x00]));
+    expect((await odd.until('bye')).why).toBe('bad');
+
+    const big = connect();
+    await big.opened;
+    const closed = new Promise<number>((done) => big.socket.on('close', done));
+    big.socket.send(Buffer.alloc(5000));
+    expect(await closed).toBe(1009);
+  });
+});
