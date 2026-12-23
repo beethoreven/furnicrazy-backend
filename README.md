@@ -13,11 +13,11 @@
 
 | 檔案 | 內容 |
 |---|---|
-| `src/server.ts` | 連線、房間代碼、流量限制、`/health` |
+| `src/server.ts` | 連線、房間代碼、流量限制；`/health` 回報版本和目前用的是哪一份數值 |
 | `src/room.ts` | 等待室、開始與結束、聊天 |
 | `src/match.ts` | 一場對戰 |
 | `src/house.ts` | 檢查玩家自己的房子 |
-| `src/numbers.ts` | 正式的傢俱數值，定期讀最新的一份 |
+| `src/numbers.ts` | 正式的傢俱數值，定期讀最新的一份；那一份有錯時，用它之前最後一份好的 |
 | `src/projector.ts` | 每位玩家的代號，以及只送有變化的部分 |
 
 ## 架設 SOP
@@ -59,11 +59,11 @@ The server decides everything. Players only send what they want to do; the serve
 
 | File | Contents |
 |---|---|
-| `src/server.ts` | Connections, room codes, rate limits, `/health` |
+| `src/server.ts` | Connections, room codes, rate limits; `/health` tells the version and which numbers are in use |
 | `src/room.ts` | Lobby, start and end, chat |
 | `src/match.ts` | One match |
 | `src/house.ts` | Checking houses that players bring |
-| `src/numbers.ts` | The published furniture numbers, read anew from time to time |
+| `src/numbers.ts` | The published furniture numbers, read anew from time to time; if there is a mistake in them, the last good ones before |
 | `src/projector.ts` | Ids per player, and sending only what changed |
 
 ## Setup Guide

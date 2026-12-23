@@ -38,7 +38,11 @@ export function startServer(config: Config) {
       });
       response.end(JSON.stringify(body));
     };
-    if (request.method === 'GET' && request.url === '/health') return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION });
+    if (request.method === 'GET' && request.url === '/health') {
+      void published.refresh();
+      // By the mark, whoever publishes numbers sees when they have arrived here.
+      return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION, numbers: published.mark });
+    }
     const [, code, what] = /^\/rooms\/([A-Z0-9]{5})\/(house|numbers)$/.exec(request.url ?? '') ?? [];
     if (!code || !allowed) return answer(404, {});
     if (request.method === 'OPTIONS') return answer(204, {});

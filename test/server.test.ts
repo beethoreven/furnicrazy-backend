@@ -1,3 +1,4 @@
+import { fingerprint, PUBLISHED } from 'furnicrazy-core/content';
 import type { AddressInfo } from 'node:net';
 import { Packr } from 'msgpackr';
 import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from 'furnicrazy-core/protocol';
@@ -41,9 +42,9 @@ function connect(origin = page) {
 }
 
 describe('server', () => {
-  it('answers whether it is awake', async () => {
+  it('answers that it is awake, and which numbers it uses', async () => {
     const response = await fetch(`http://${address}/health`);
-    expect(await response.json()).toMatchObject({ ok: true, core: CORE_VERSION });
+    expect(await response.json()).toMatchObject({ ok: true, core: CORE_VERSION, numbers: fingerprint(PUBLISHED) });
   });
 
   it('plays a match between two real connections', async () => {
