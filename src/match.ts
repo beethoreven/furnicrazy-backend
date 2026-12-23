@@ -24,6 +24,9 @@ const MOST_WAITING = 6;
 /** For how many ticks a missing input is taken to be the same as the last one. */
 const BRIDGED_TICKS = 3;
 
+/** How long is watched before saying that inputs wait needlessly. */
+const SPARE_WINDOW_SECONDS = 0.5;
+
 type Input = Extract<ClientMessage, { t: 'in' }>;
 interface Seat {
   player: number;
@@ -32,6 +35,8 @@ interface Seat {
   waiting: Input[];
   last: Intent;
   missing: number;
+  /** The fewest inputs that were left waiting in this window and in the one before; -1 if one was missing. */
+  fewest: [now: number, before: number];
   ack: number;
   projector: Projector;
 }
@@ -78,6 +83,7 @@ export class Match {
         waiting: [],
         last: { mx: 0, my: 0 },
         missing: 0,
+        fewest: [0, 0],
         ack: 0,
         projector: new Projector(),
       });
@@ -93,7 +99,12 @@ export class Match {
 
   tick() {
     const intents = new Map<number, Intent>();
-    for (const seat of this.seats.values()) intents.set(seat.body, this.nextIntent(seat));
+    const windowEnds = this.world.tick % Math.round(this.world.hz * SPARE_WINDOW_SECONDS) === 0;
+    for (const seat of this.seats.values()) {
+      if (windowEnds) seat.fewest = [Number.POSITIVE_INFINITY, seat.fewest[0]];
+      intents.set(seat.body, this.nextIntent(seat));
+      seat.fewest[0] = Math.min(seat.fewest[0], seat.missing > 0 ? -1 : seat.waiting.length);
+    }
     step(this.world, this.rules, intents);
   }
 
@@ -128,6 +139,7 @@ export class Match {
       t: 'snap',
       tick: world.tick,
       ack: seat.ack,
+      spare: Math.min(...seat.fewest),
       me: body ? ownBody(body) : null,
       on,
       off,
@@ -143,6 +155,7 @@ export class Match {
     seat.projector.forget();
     seat.waiting = [];
     seat.ack = 0;
+    seat.fewest = [0, 0];
   }
 
   /** Takes a player out who is not coming back. */

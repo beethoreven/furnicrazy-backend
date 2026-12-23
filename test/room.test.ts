@@ -118,6 +118,19 @@ describe('match', () => {
     expect(Math.hypot(to.me!.x - from.x, to.me!.y - from.y)).toBeLessThan(2.7);
   });
 
+  it('says how many inputs wait needlessly, and when some come too late', () => {
+    const { room, clients, run, start } = setUp();
+    start();
+    const me = clients[0]!;
+    let seq = 0;
+    const send = () => room.receive(me.id, { t: 'in', seq: ++seq, mx: 0, my: 0 });
+    for (let i = 0; i < 5; i++) send();
+    run(2, send);
+    expect(me.last('snap').spare).toBeGreaterThanOrEqual(4);
+    run(0.5);
+    expect(me.last('snap').spare).toBe(-1);
+  });
+
   it('does not let on who has lost the connection, and takes them back', () => {
     const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
     start();

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: furnicrazy-backend
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    # Building needs the development packages as well.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: ALLOWED_ORIGINS
+        value: https://furnicrazy.github.io
+      # The free plan has a tenth of a processor.
+      - key: MAX_ROOMS
+        value: "2"

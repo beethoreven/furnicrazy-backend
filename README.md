@@ -15,17 +15,20 @@
 | `src/server.ts` | 連線、房間代碼、流量限制、`/health` |
 | `src/room.ts` | 等待室、開始與結束、聊天 |
 | `src/match.ts` | 一場對戰 |
+| `src/house.ts` | 檢查玩家自己的房子 |
 | `src/projector.ts` | 每位玩家的代號，以及只送有變化的部分 |
 
 ## 架設 SOP
 
-需要 Node.js 26，以及放在旁邊資料夾的 `furnicrazy-core`。
+需要 Node.js 26。
 
 ```bash
-npm install
+npm ci
 npm run dev
 npm test
 ```
+
+要同時修改 `furnicrazy-core` 時，把它放在旁邊的資料夾，執行 `npm install --no-save ../furnicrazy-core`。
 
 | 環境變數 | 用途 | 預設 |
 |---|---|---|
@@ -33,6 +36,8 @@ npm test
 | `ALLOWED_ORIGINS` | 可以連線的網頁，用逗號分開 | 本機的開發網址 |
 | `MAX_ROOMS` | 最多幾個房間 | `4` |
 | `MAX_CONNECTIONS` | 最多幾條連線 | `64` |
+
+部署到 Render：在 Render 新增 Blueprint，選這個 repo，會照 `render.yaml` 建立服務。`main` 的檢查通過後自動部署。
 
 ---
 
@@ -53,17 +58,20 @@ The server decides everything. Players only send what they want to do; the serve
 | `src/server.ts` | Connections, room codes, rate limits, `/health` |
 | `src/room.ts` | Lobby, start and end, chat |
 | `src/match.ts` | One match |
+| `src/house.ts` | Checking houses that players bring |
 | `src/projector.ts` | Ids per player, and sending only what changed |
 
 ## Setup Guide
 
-Requires Node.js 26 and `furnicrazy-core` in the folder next to this one.
+Requires Node.js 26.
 
 ```bash
-npm install
+npm ci
 npm run dev
 npm test
 ```
+
+To change `furnicrazy-core` at the same time, put it in the folder next to this one and run `npm install --no-save ../furnicrazy-core`.
 
 | Variable | Purpose | Default |
 |---|---|---|
@@ -71,3 +79,5 @@ npm test
 | `ALLOWED_ORIGINS` | Pages that may connect, separated by commas | local development addresses |
 | `MAX_ROOMS` | Most rooms | `4` |
 | `MAX_CONNECTIONS` | Most connections | `64` |
+
+To deploy on Render, add a Blueprint there and choose this repository; `render.yaml` describes the service. It deploys by itself once the checks on `main` pass.
