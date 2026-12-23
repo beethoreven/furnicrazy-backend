@@ -139,7 +139,7 @@ export class Match {
       t: 'snap',
       tick: world.tick,
       ack: seat.ack,
-      spare: Math.min(...seat.fewest),
+      spare: body ? Math.min(...seat.fewest) : 0,
       me: body ? ownBody(body) : null,
       on,
       off,
