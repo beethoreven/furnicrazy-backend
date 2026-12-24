@@ -6,6 +6,7 @@ import {
   sceneSchema,
   standings,
   step,
+  takeOut,
   toCentimetre,
   viewOf,
   wholeView,
@@ -147,14 +148,23 @@ export class Match {
     return this.world.bodies.find((b) => b.id === id);
   }
 
-  isAlive = (player: number) => this.bodyOf(player) !== undefined;
+  private repairOf(player: number) {
+    const id = this.seats.get(player)?.body;
+    return this.world.repairs.find((r) => r.body.id === id);
+  }
+
+  /** Not out for good. */
+  isAlive = (player: number) => this.bodyOf(player) !== undefined || this.repairOf(player) !== undefined;
 
   /** Everything `player` may know now. Whoever is out sees the whole house, but still not which furniture is a player. */
   snapshot(player: number): Snapshot {
     const seat = this.seats.get(player)!;
     const { world, rules } = this;
     const body = this.bodyOf(player);
-    const view = body && viewOf(world, rules, body);
+    const repair = this.repairOf(player);
+    // Whoever comes back sees no more than before, or breaking would be a way to look around.
+    const eyes = body ?? repair?.body;
+    const view = eyes && viewOf(world, rules, eyes);
     const { bodies, thrown } = view ?? wholeView(world, rules);
     if (this.texts.tick !== world.tick) this.texts = { tick: world.tick, of: new Map() };
     const { on, off } = seat.projector.update([...bodies, ...thrown], world.tick, world.hz, this.texts.of);
@@ -163,7 +173,8 @@ export class Match {
       tick: world.tick,
       ack: seat.ack,
       spare: body ? Math.min(...seat.fewest) : 0,
-      me: body ? ownBody(body) : null,
+      me: eyes ? ownBody(eyes) : null,
+      back: repair ? Math.max(0, repair.back - world.tick) / world.hz : null,
       broke: world.broke[seat.body] ?? 0,
       on,
       off,
@@ -184,8 +195,8 @@ export class Match {
 
   /** Takes a player out who is not coming back. */
   remove(player: number) {
-    const body = this.bodyOf(player);
-    if (body) this.world.damage.push({ to: body.id, by: 0, amount: Number.MAX_SAFE_INTEGER, cause: 'left' });
+    const seat = this.seats.get(player);
+    if (seat) takeOut(this.world, seat.body);
   }
 
   /** Players whose furniture broke in the last tick, and those it counts for. */
@@ -196,7 +207,7 @@ export class Match {
   private playerOf = (body: number) => [...this.seats.values()].find((s) => s.body === body)!.player;
 
   get left() {
-    return this.world.bodies.filter((b) => b.actor).length;
+    return this.world.bodies.filter((b) => b.actor).length + this.world.repairs.length;
   }
 
   /** How everybody has done, best first. */

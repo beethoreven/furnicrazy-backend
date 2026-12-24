@@ -340,6 +340,30 @@ describe('match', () => {
     });
   });
 
+  it('lets whoever is being repaired see no more than from where it broke, and brings it back', () => {
+    const { room, clients, run, start } = setUp(['甲', '乙', '丙']);
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'repairs', value: 'on' });
+    start();
+    run(0.5);
+    const { match } = room as unknown as { match: { world: World; seats: Map<number, { body: number }> } };
+    const id = match.seats.get(clients[1]!.id)!.body;
+    const seen = () => clients[1]!.all('snap').flatMap((m) => m.on).length;
+    const before = seen();
+    match.world.damage.push({ to: id, by: match.seats.get(clients[0]!.id)!.body, amount: 1, cause: 'test' });
+    run(1);
+    expect(clients[0]!.last('out')).toMatchObject({ yours: true, left: 3 });
+    expect(clients[1]!.last('snap').back).toBeGreaterThan(1.5);
+    expect(clients[1]!.last('snap').me).not.toBeNull();
+    // Nothing new has come into sight.
+    expect(seen()).toBe(before);
+    // It still belongs to those who play, and talks to them.
+    room.receive(clients[1]!.id, clients[1]!, { t: 'chat', text: '等我' });
+    expect(clients[0]!.last('chat')).toMatchObject({ text: '等我', dead: false });
+    run(2.5);
+    expect(clients[1]!.last('snap')).toMatchObject({ back: null, me: { actor: { hidden: false } } });
+    expect(clients[0]!.all('over')).toEqual([]);
+  });
+
   it('ends when the time that the host has set is up', () => {
     const { room, clients, run, start } = setUp();
     room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'seconds', value: '180' });
