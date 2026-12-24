@@ -24,10 +24,10 @@ describe('lobby', () => {
     expect(JSON.stringify(clients[1]!.last('room').players)).not.toContain('fridge');
   });
 
-  it('refuses furniture that is not finished', () => {
+  it('refuses what is not furniture for players', () => {
     const { room, clients } = setUp();
     room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'sofa' });
-    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'washer' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'bathtub' });
     expect(clients[0]!.last('room').pick).toBe('sofa');
   });
 
