@@ -2,13 +2,13 @@ import {
   Computer,
   createMatch,
   compileScene,
-  describe,
   facingToStep,
   sceneSchema,
   standings,
   step,
   toCentimetre,
   viewOf,
+  wholeView,
   type Body,
   type Debris,
   type Intent,
@@ -152,8 +152,8 @@ export class Match {
     const { world, rules } = this;
     const body = this.bodyOf(player);
     const view = body && viewOf(world, rules, body);
-    const bodies = view ? view.bodies : world.bodies.map((b) => describe(world, rules, b));
-    const { on, off } = seat.projector.update(bodies, world.tick, world.hz);
+    const { bodies, thrown } = view ?? wholeView(world, rules);
+    const { on, off } = seat.projector.update([...bodies, ...thrown], world.tick, world.hz);
     return {
       t: 'snap',
       tick: world.tick,

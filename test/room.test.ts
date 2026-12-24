@@ -54,13 +54,13 @@ describe('lobby', () => {
   it('plays the mode and the house that the host chose', () => {
     const other = houses.at(-1)!.scene.id;
     const { room, clients, run, start } = setUp();
-    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'mode', value: 'babies' });
+    for (const id of ['pets', 'babies']) room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id, value: 'on' });
     room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: other });
     room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: 'own' });
-    expect(clients[1]!.last('room').settings).toMatchObject({ mode: 'babies', house: other });
+    expect(clients[1]!.last('room').settings).toMatchObject({ babies: 'on', pets: 'on', house: other });
     start();
     run(1);
-    expect(clients[1]!.last('start')).toMatchObject({ mode: 'babies', scene: { id: other } });
+    expect(clients[1]!.last('start')).toMatchObject({ mode: 'classic+babies+pets', scene: { id: other } });
   });
 
   it('holds eight and hands the say on when the host leaves', () => {
