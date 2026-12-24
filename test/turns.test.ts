@@ -3,9 +3,10 @@ import type { Room } from '../src/room.ts';
 import { takeTurns } from '../src/turns.ts';
 import { setUp } from './helpers.ts';
 
-/** Several rooms on one clock, with at most `most` matches at once. */
+/** Several rooms on one clock, with at most `most` matches at once, of a minute each. */
 function rooms(count: number, most: number) {
   const all = Array.from({ length: count }, () => setUp());
+  for (const { room, clients } of all) room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'seconds', value: '60' });
   let now = 0;
   const run = (seconds: number) => {
     for (let i = 0; i < seconds * 30; i++) {

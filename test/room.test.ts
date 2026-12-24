@@ -1,4 +1,4 @@
-import { houses } from 'furnicrazy-core/content';
+import { classic, houses } from 'furnicrazy-core/content';
 import type { World } from 'furnicrazy-core';
 import type { Snapshot } from 'furnicrazy-core/protocol';
 import { describe, expect, it } from 'vitest';
@@ -120,7 +120,7 @@ describe('the eight slots of a room', () => {
     run(25);
     const moved = match.world.bodies.filter((b) => b.actor && Math.hypot(b.x - began.get(b.id)![0]!, b.y - began.get(b.id)![1]!) > 1);
     expect(moved.length + (4 - match.world.bodies.filter((b) => b.actor).length)).toBeGreaterThan(0);
-    run(45);
+    run(classic.seconds! - 15);
     const { places } = clients[0]!.last('over');
     expect(places.map((p) => p.name).toSorted()).toEqual(['甲', '電腦 1', '電腦 2', '電腦 3']);
     // They are still there for the next match.
@@ -141,13 +141,13 @@ describe('the eight slots of a room', () => {
     const { clients, run, match, left } = mixed();
     for (const c of clients) match.remove(c.id);
     const watcher = clients[1]!;
-    for (let second = 0; second < 70 && watcher.all('over').length === 0; second++) {
+    for (let second = 0; second < classic.seconds! + 10 && watcher.all('over').length === 0; second++) {
       run(1);
-      if (left() > 1 && match.world.tick < 59 * 30) expect(watcher.all('over'), `after ${second} seconds`).toEqual([]);
+      if (left() > 1 && match.world.tick < (classic.seconds! - 1) * 30) expect(watcher.all('over'), `after ${second} seconds`).toEqual([]);
     }
     const { places } = watcher.last('over');
     const whole = places.filter((p) => p.survived);
-    expect(whole.length === 1 || match.world.tick === 60 * 30, `${whole.length} left after ${match.world.tick} ticks`).toBe(true);
+    expect(whole.length === 1 || match.world.tick === classic.seconds! * 30, `${whole.length} left after ${match.world.tick} ticks`).toBe(true);
     expect(whole.every((p) => p.name.startsWith('電腦'))).toBe(true);
     // Whoever is out sees it all.
     expect(watcher.last('snap').tick).toBe(match.world.tick);
@@ -319,14 +319,14 @@ describe('match', () => {
   it('is won by points, and only whoever broke something is told that it counts for them', () => {
     const { room, clients, run, start } = setUp(['甲', '乙', '丙', '丁']);
     start();
-    expect(clients[1]!.last('start').seconds).toBe(60);
+    expect(clients[1]!.last('start').seconds).toBe(classic.seconds);
     run(0.5);
     const { match } = room as unknown as { match: { world: World; seats: Map<number, { body: number }> } };
     const bodyOf = (i: number) => match.seats.get(clients[i]!.id)!.body;
     match.world.damage.push({ to: bodyOf(1), by: bodyOf(0), amount: 1, cause: 'test' });
     run(0.2);
     expect(clients.map((c) => [c.last('out').yours, c.last('snap').broke])).toEqual([[true, 1], [false, 0], [false, 0], [false, 0]]); // prettier-ignore
-    run(57);
+    run(classic.seconds! - 3);
     expect(clients[1]!.all('over')).toEqual([]);
     run(6);
     expect(clients[1]!.all('over')).toHaveLength(1);
