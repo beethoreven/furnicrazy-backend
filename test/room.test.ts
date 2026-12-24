@@ -127,23 +127,42 @@ describe('the eight slots of a room', () => {
     expect(slotsOf(clients[0]!)).toEqual(['0:甲', '1:*電腦 1', '2:*電腦 2', '3:*電腦 3']);
   });
 
-  it('do not go on without anybody who plays', () => {
-    const { room, clients, run, start } = setUp(['甲', '乙']);
-    for (const at of [2, 3, 4]) room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at, computer: true });
-    start();
-    run(1);
-    const { match } = room as unknown as { match: { remove(player: number): void } };
-    match.remove(clients[0]!.id);
-    run(4);
-    expect(clients[1]!.all('over')).toEqual([]);
+  /** Two people and three computers, a second into the match. */
+  const mixed = () => {
+    const all = setUp(['甲', '乙']);
+    for (const at of [2, 3, 4]) all.room.receive(all.clients[0]!.id, all.clients[0]!, { t: 'slot', at, computer: true });
+    all.start();
+    all.run(1);
+    const { match } = all.room as unknown as { match: { world: World; remove(player: number): void } };
+    return { ...all, match, left: () => match.world.bodies.filter((b) => b.actor).length };
+  };
+
+  it('are played to the end by the computers when everybody else is out: until the time is up, or one is left', () => {
+    const { clients, run, match, left } = mixed();
+    for (const c of clients) match.remove(c.id);
+    const watcher = clients[1]!;
+    for (let second = 0; second < 70 && watcher.all('over').length === 0; second++) {
+      run(1);
+      if (left() > 1 && match.world.tick < 59 * 30) expect(watcher.all('over'), `after ${second} seconds`).toEqual([]);
+    }
+    const { places } = watcher.last('over');
+    const whole = places.filter((p) => p.survived);
+    expect(whole.length === 1 || match.world.tick === 60 * 30, `${whole.length} left after ${match.world.tick} ticks`).toBe(true);
+    expect(whole.every((p) => p.name.startsWith('電腦'))).toBe(true);
+    // Whoever is out sees it all.
+    expect(watcher.last('snap').tick).toBe(match.world.tick);
+  });
+
+  it('are not played on for nobody: once all people have left the room, the match ends', () => {
+    const { room, clients, run, match } = mixed();
+    room.receive(clients[0]!.id, clients[0]!, { t: 'leave' });
     match.remove(clients[1]!.id);
+    run(1);
+    // One is out, but still looks on.
+    expect([room.isPlaying, match.world.over]).toEqual([true, false]);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'leave' });
     run(4);
-    expect(
-      clients[1]!
-        .last('over')
-        .places.filter((p) => p.survived)
-        .every((p) => p.name.startsWith('電腦')),
-    ).toBe(true);
+    expect(room.isPlaying).toBe(false);
   });
 });
 

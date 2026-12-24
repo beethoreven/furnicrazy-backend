@@ -359,8 +359,11 @@ export class Room {
 
   private tick(now: number) {
     const match = this.match!;
-    for (const p of this.players) if (hasLeft(p, now, SECONDS.awayInMatch)) match.remove(p.id);
+    const gone = this.players.filter((p) => hasLeft(p, now, SECONDS.awayInMatch));
+    for (const p of gone) match.remove(p.id);
     match.tick();
+    // Computers play on to the end for whoever is out and looks on, but not when nobody is there any more.
+    if (gone.length === this.players.length) match.world.over = true;
     if (match.world.tick % TICKS_PER_SNAPSHOT === 0 || match.world.over) {
       for (const p of this.players) if (p.line?.isClear()) p.line.send(match.snapshot(p.id));
     }

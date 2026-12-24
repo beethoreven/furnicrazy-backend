@@ -125,8 +125,6 @@ export class Match {
       seat.fewest[0] = Math.min(seat.fewest[0], seat.missing > 0 ? -1 : seat.waiting.length);
     }
     step(this.world, this.rules, intents);
-    // With nobody left who plays, there is nothing to wait for.
-    if (![...this.seats.values()].some((s) => !s.computer && this.isAlive(s.player))) this.world.over = true;
   }
 
   private nextIntent(seat: Seat): Intent {

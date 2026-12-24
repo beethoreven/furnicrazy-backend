@@ -9,7 +9,7 @@
 - **每位玩家收到的資料都不一樣。** 看不到的東西不送。看得到的傢俱用隨機代號，每位玩家各自一套，離開視線後就換新的，所以無法追蹤誰是玩家。
 - **斷線可以接回。** 對戰中斷線的傢俱留在原地，其他人不會知道；60 秒沒回來就出局。
 - **房間只存在記憶體。** 伺服器重開時，進行中的對戰會結束。
-- **空位可以放電腦玩家。** 每個房間有 8 個位子，房主決定哪些空著、哪些放電腦，加入的人坐空位。只剩電腦時對戰就結束。
+- **空位可以放電腦玩家。** 每個房間有 8 個位子，房主決定哪些空著、哪些放電腦，加入的人坐空位。真人都被打壞之後，電腦會繼續打到時間到或只剩一個；所有真人都離開房間時，對戰才直接結束。
 - **傢俱後台要登入。** Google 只在登入時確認一次是誰，之後用伺服器自己簽的通行證，不保存任何帳號資料。沒有通行證，不能把調過的數值帶進房間。
 - **對戰輪流進行。** 房間可以隨便開。同時進行的對戰到達上限時，後面的房間排隊，輪到就自動開始。有人在等的時候，5 分鐘沒有任何操作的對戰會結束。
 
@@ -64,7 +64,7 @@ The server decides everything. Players only send what they want to do; the serve
 - **Every player receives different data.** Nothing out of sight is sent. Furniture in sight has random ids of the viewer's own that change once it has left sight, so nobody can track who is a player.
 - **A lost connection can be resumed.** The furniture stays where it is and nobody else is told; after 60 seconds it is out.
 - **Rooms live in memory.** Restarting the server ends running matches.
-- **Computer players can take empty places.** A room has 8 slots; the host decides which stay empty and which get a computer, and whoever joins takes an empty one. A match ends when only computers are left.
+- **Computer players can take empty places.** A room has 8 slots; the host decides which stay empty and which get a computer, and whoever joins takes an empty one. When all people are out, the computers play on until the time is up or one is left; only when all people have left the room does the match end at once.
 - **The back office takes a sign-in.** Google says once who somebody is; from then on a pass signed by this server counts, and nothing about any account is stored. Without a pass nobody can bring tuned numbers into a room.
 - **Matches take turns.** Any number of rooms can be open. When as many matches as allowed are being played, further rooms wait in line and begin by themselves. A match in which nobody has done anything for 5 minutes ends when others wait.
 
