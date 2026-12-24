@@ -67,6 +67,8 @@ export class Match {
   readonly numbers: Numbers;
   readonly world: World;
   private readonly seats = new Map<number, Seat>();
+  /** How everything looks in one tick, for all who see it. */
+  private texts = { tick: -1, of: new Map<number, string>() };
 
   constructor(
     players: { id: number; kind: string; computer?: boolean }[],
@@ -88,6 +90,7 @@ export class Match {
       seed,
     );
     this.world = world;
+    if (players.some((p) => p.computer)) Computer.prepare(world);
     players.forEach((p, i) => {
       this.seats.set(p.id, {
         player: p.id,
@@ -153,7 +156,8 @@ export class Match {
     const body = this.bodyOf(player);
     const view = body && viewOf(world, rules, body);
     const { bodies, thrown } = view ?? wholeView(world, rules);
-    const { on, off } = seat.projector.update([...bodies, ...thrown], world.tick, world.hz);
+    if (this.texts.tick !== world.tick) this.texts = { tick: world.tick, of: new Map() };
+    const { on, off } = seat.projector.update([...bodies, ...thrown], world.tick, world.hz, this.texts.of);
     return {
       t: 'snap',
       tick: world.tick,

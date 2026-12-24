@@ -19,8 +19,11 @@ export class Projector {
   private readonly known = new Map<number, Known>();
   private readonly used = new Set<number>();
 
-  /** The difference between what is in sight now and what was sent before. Depends on nothing else. */
-  update(bodies: SeenBody[], tick: number, hz: number): { on: WireBody[]; off: number[] } {
+  /**
+   * The difference between what is in sight now and what was sent before. Depends on nothing else. A thing looks the same
+   * to everybody in the same tick, so its `texts` can be shared among viewers.
+   */
+  update(bodies: SeenBody[], tick: number, hz: number, texts = new Map<number, string>()): { on: WireBody[]; off: number[] } {
     const on: WireBody[] = [];
     const off: number[] = [];
     const seen = new Set<number>();
@@ -29,7 +32,8 @@ export class Projector {
       let entry = this.known.get(key);
       if (!entry) this.known.set(key, (entry = { id: this.freshId(), sent: '', lostAt: null }));
       entry.lostAt = null;
-      const text = JSON.stringify(looks);
+      const text = texts.get(key) ?? JSON.stringify(looks);
+      texts.set(key, text);
       if (text === entry.sent) continue;
       entry.sent = text;
       on.push({ id: entry.id, ...looks });
