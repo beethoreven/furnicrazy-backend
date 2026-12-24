@@ -16,6 +16,13 @@ services:
       # The free plan has a tenth of a processor.
       - key: MAX_MATCHES
         value: "2"
+      # Who may use the back office: the page's client id at Google, and the permitted addresses, separated by commas.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: PERMITTED_USER
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
       # Changes to this file take effect without a new version.
       - key: NUMBERS_URL
         value: https://raw.githubusercontent.com/beethoreven/furnicrazy-core/main/content/tuning.json

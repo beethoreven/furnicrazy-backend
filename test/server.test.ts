@@ -5,15 +5,18 @@ import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from '
 import { practiceHouse } from 'furnicrazy-core/content';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
+import { Accounts } from '../src/accounts.ts';
 import { startServer } from '../src/server.ts';
 
 const packr = new Packr({ useRecords: false });
 const page = 'http://localhost:5173';
+const accounts = { googleClientId: 'page', permittedUsers: ['owner@example.com'], sessionSecret: 'x'.repeat(40) };
+const passFor = (email: string) => `Bearer ${new Accounts(accounts).issue({ sub: '1', email })}`;
 let server: ReturnType<typeof startServer>;
 let address = '';
 
 beforeAll(async () => {
-  server = startServer({ port: 0, origins: [page], maxMatches: 8, maxConnections: 20, numbersAddress: '' });
+  server = startServer({ port: 0, origins: [page], maxMatches: 8, maxConnections: 20, numbersAddress: '', accounts });
   await new Promise((done) => server.http.once('listening', done));
   address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
 });
@@ -89,7 +92,7 @@ describe('server', () => {
     host.socket.close();
   });
 
-  it('takes tuned numbers from the host only, and everybody plays with them', async () => {
+  it('takes tuned numbers only from a host who may use the back office, and everybody plays with them', async () => {
     const [host, guest] = [connect(), connect()];
     await host.opened;
     host.hello();
@@ -97,11 +100,12 @@ describe('server', () => {
     await guest.opened;
     guest.hello({ room, name: '乙' });
     const other = await guest.until('welcome');
-    const bring = async (numbers: unknown, as = seat) => {
+    const bring = async (numbers: unknown, as = seat, authorization = passFor('owner@example.com')) => {
       const body = JSON.stringify({ format: 'tuning', formatVersion: 1, name: '快一點', numbers });
-      const response = await fetch(`http://${address}/rooms/${room}/numbers`, { method: 'POST', body, headers: { 'x-seat': as, origin: page } });
+      const response = await fetch(`http://${address}/rooms/${room}/numbers`, { method: 'POST', body, headers: { 'x-seat': as, origin: page, authorization } });
       return [response.status, ((await response.json()) as { issues?: string[] }).issues];
     };
+    for (const pass of ['', 'Bearer abc', passFor('stranger@example.com')]) expect(await bring({ vacuum: { speed: 4 } }, seat, pass)).toEqual([401, []]);
     // However often somebody else tries, it does not use up what the host may bring.
     for (let i = 0; i < 20; i++) expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([403, []]);
     expect(await bring({ vacuum: { speed: 400 } })).toEqual([422, ['vacuum.speed: must be from 0.5 to 6']]);
@@ -117,7 +121,7 @@ describe('server', () => {
   });
 
   it('opens any number of rooms, and lets matches take turns', async () => {
-    const small = startServer({ port: 0, origins: [page], maxMatches: 1, maxConnections: 6, numbersAddress: '' });
+    const small = startServer({ port: 0, origins: [page], maxMatches: 1, maxConnections: 6, numbersAddress: '', accounts });
     await new Promise((done) => small.http.once('listening', done));
     const usual = address;
     address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;

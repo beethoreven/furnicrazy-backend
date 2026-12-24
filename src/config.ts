@@ -17,5 +17,11 @@ export const config = {
   maxConnections: count(process.env.MAX_CONNECTIONS, 100),
   /** Where newer published numbers can be read; without it those that came with the program are used. */
   numbersAddress: process.env.NUMBERS_URL ?? '',
+  /** Who may use the back office. Without all three, nobody. */
+  accounts: {
+    googleClientId: process.env.GOOGLE_CLIENT_ID?.trim() ?? '',
+    permittedUsers: list(process.env.PERMITTED_USER, '').map((address) => address.toLowerCase()),
+    sessionSecret: process.env.SESSION_SECRET?.trim() ?? '',
+  },
 };
 export type Config = typeof config;

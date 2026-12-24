@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { Packr } from 'msgpackr';
 import { clientMessage, CORE_VERSION, HOUSE_BYTES, LIMITS, PROTOCOL, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { Accounts } from './accounts.ts';
 import type { Config } from './config.ts';
 import { Limiter } from './limiter.ts';
 import { PublishedNumbers } from './numbers.ts';
@@ -17,13 +18,15 @@ const HEARTBEAT_SECONDS = 20;
 const HELLO_SECONDS = 10;
 /** So many connections above the limit still get an answer, namely that there are too many. */
 const SPARE_CONNECTIONS = 20;
+/** What Google states about somebody is about a kilobyte. */
+const SIGN_IN_BYTES = 8192;
 /** Above this many bytes on their way, snapshots wait. */
 const CROWDED_BYTES = 32_768;
 
 const packr = new Packr({ useRecords: false });
 const seconds = () => performance.now() / 1000;
 
-export function startServer(config: Config) {
+export function startServer(config: Config, accounts = new Accounts(config.accounts)) {
   const rooms = new Map<string, Room>();
   const published = new PublishedNumbers(config.numbersAddress);
   void published.refresh();
@@ -35,16 +38,42 @@ export function startServer(config: Config) {
         'content-type': 'application/json',
         'cache-control': 'no-store',
         'access-control-allow-origin': request.url === '/health' ? '*' : allowed ? origin : 'null',
-        'access-control-allow-headers': 'content-type, x-seat',
+        'access-control-allow-headers': 'authorization, content-type, x-seat',
         vary: 'origin',
       });
       response.end(JSON.stringify(body));
     };
     if (request.method === 'GET' && request.url === '/health') {
       void published.refresh();
-      // By the mark, whoever publishes numbers sees when they have arrived here.
       const matches = [...rooms.values()].filter((r) => r.isPlaying).length;
-      return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION, numbers: published.mark, rooms: rooms.size, matches });
+      return answer(200, {
+        ok: true,
+        protocol: PROTOCOL,
+        core: CORE_VERSION,
+        // By the mark, whoever publishes numbers sees when they have arrived here.
+        numbers: published.mark,
+        // Whether the settings are there: where newer numbers are read, and who may sign in.
+        followsNumbers: config.numbersAddress !== '',
+        signIn: accounts.isSetUp,
+        rooms: rooms.size,
+        matches,
+      });
+    }
+    if (request.url?.startsWith('/auth/')) {
+      if (!allowed) return answer(404, {});
+      if (request.method === 'OPTIONS') return answer(204, {});
+      if (!accounts.isSetUp) return answer(503, {});
+      if (request.method === 'POST' && request.url === '/auth/login') {
+        void signIn(request, accounts).then(([status, body]) => answer(status, body), () => request.destroy()); // prettier-ignore
+        return;
+      }
+      if (request.method !== 'GET' || request.url !== '/auth/status') return answer(404, {});
+      const pass = accounts.read(request.headers.authorization);
+      if (!pass) return answer(401, {});
+      // A pass that is sound but no longer permitted is an answer, not a failure.
+      const authorized = accounts.permits(pass.account);
+      const renewed = authorized && pass.isOld ? { session_token: accounts.issue(pass.account) } : {};
+      return answer(200, { authorized, is_admin: authorized, email: pass.account.email, ...renewed });
     }
     const [, code, what] = /^\/rooms\/([A-Z0-9]{5})\/(house|numbers)$/.exec(request.url ?? '') ?? [];
     if (!code || !allowed) return answer(404, {});
@@ -52,6 +81,11 @@ export function startServer(config: Config) {
     const seat = request.headers['x-seat'];
     const room = rooms.get(code);
     if (request.method !== 'POST' || typeof seat !== 'string' || !room) return answer(404, {});
+    // Houses may come from anybody, tuned numbers only from whoever may use the back office.
+    if (what === 'numbers') {
+      const pass = accounts.read(request.headers.authorization);
+      if (!pass || !accounts.permits(pass.account)) return answer(401, { issues: [] });
+    }
     if (!room.mayBring(seat)) return answer(403, { issues: [] });
     if (!room.takeUpload(what as Brought)) return answer(429, { issues: ['too many files at once'] });
     readText(request, HOUSE_BYTES)
@@ -140,6 +174,21 @@ export function startServer(config: Config) {
       await new Promise((done) => http.close(done));
     },
   };
+}
+
+/** Takes what Google states about somebody, once, and gives a pass of our own for it. */
+async function signIn(request: IncomingMessage, accounts: Accounts): Promise<[status: number, body: unknown]> {
+  const text = await readText(request, SIGN_IN_BYTES);
+  let idToken: unknown;
+  try {
+    idToken = (JSON.parse(text ?? '') as { id_token?: unknown } | null)?.id_token;
+  } catch {
+    // Not what the page sends.
+  }
+  const account = typeof idToken === 'string' ? await accounts.verify(idToken) : null;
+  if (!account) return [401, {}];
+  if (!accounts.permits(account)) return [403, { authorized: false, email: account.email }];
+  return [200, { session_token: accounts.issue(account), email: account.email, is_admin: true }];
 }
 
 /** The body of a request, or null if it is too long. */
