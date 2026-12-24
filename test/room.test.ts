@@ -73,6 +73,80 @@ describe('lobby', () => {
   });
 });
 
+describe('the eight slots of a room', () => {
+  const slotsOf = (client: Client) => client.last('room').players.map((p) => `${p.slot}:${p.computer ? '*' : ''}${p.name}`);
+  it('take computers from the host, and whoever joins gets an empty one', () => {
+    const { room, clients, run } = setUp(['甲', '乙']);
+    const [host, guest] = clients as [Client, Client];
+    room.receive(guest.id, guest, { t: 'slot', at: 2, computer: true });
+    expect(slotsOf(host)).toEqual(['0:甲', '1:乙']);
+    for (const at of [2, 4, 7]) room.receive(host.id, host, { t: 'slot', at, computer: true });
+    // Neither onto somebody, nor twice, nor where there is no slot.
+    for (const at of [0, 1, 4, 8]) room.receive(host.id, host, { t: 'slot', at, computer: true });
+    expect(slotsOf(guest)).toEqual(['0:甲', '1:乙', '2:*電腦 1', '4:*電腦 2', '7:*電腦 3']);
+    const third = new Client();
+    third.id = room.join(third, '丙', undefined, 0) as number;
+    expect(slotsOf(host)).toContain('3:丙');
+    room.receive(host.id, host, { t: 'slot', at: 2, computer: false });
+    room.receive(host.id, host, { t: 'slot', at: 0, computer: false });
+    expect(slotsOf(host)).toEqual(['0:甲', '1:乙', '3:丙', '4:*電腦 2', '7:*電腦 3']);
+    // The name that has become free is used again.
+    room.receive(host.id, host, { t: 'slot', at: 6, computer: true });
+    expect(slotsOf(host)).toContain('6:*電腦 1');
+    // A place that somebody has left is empty again.
+    room.leave(guest.id, guest, 0);
+    run(21);
+    expect(slotsOf(host).some((s) => s.startsWith('1:'))).toBe(false);
+  });
+
+  it('are full when computers sit in all the others', () => {
+    const { room, clients } = setUp(['甲']);
+    for (let at = 1; at < 8; at++) room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at, computer: true });
+    expect(room.join(new Client(), '乙', undefined, 0)).toBe('full');
+    room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at: 5, computer: false });
+    expect(room.join(new Client(), '乙', undefined, 0)).toBeTypeOf('number');
+  });
+
+  it('let somebody start alone with computers, who play and get their points like everybody', () => {
+    const { room, clients, run, start } = setUp(['甲']);
+    start();
+    expect(clients[0]!.all('start')).toEqual([]);
+    for (const at of [1, 2, 3]) room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at, computer: true });
+    start();
+    expect(clients[0]!.all('start')).toHaveLength(1);
+    const { match } = room as unknown as { match: { world: World } };
+    const began = new Map(match.world.bodies.filter((b) => b.actor).map((b) => [b.id, [b.x, b.y]]));
+    expect(began.size).toBe(4);
+    run(25);
+    const moved = match.world.bodies.filter((b) => b.actor && Math.hypot(b.x - began.get(b.id)![0]!, b.y - began.get(b.id)![1]!) > 1);
+    expect(moved.length + (4 - match.world.bodies.filter((b) => b.actor).length)).toBeGreaterThan(0);
+    run(45);
+    const { places } = clients[0]!.last('over');
+    expect(places.map((p) => p.name).toSorted()).toEqual(['甲', '電腦 1', '電腦 2', '電腦 3']);
+    // They are still there for the next match.
+    expect(slotsOf(clients[0]!)).toEqual(['0:甲', '1:*電腦 1', '2:*電腦 2', '3:*電腦 3']);
+  });
+
+  it('do not go on without anybody who plays', () => {
+    const { room, clients, run, start } = setUp(['甲', '乙']);
+    for (const at of [2, 3, 4]) room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at, computer: true });
+    start();
+    run(1);
+    const { match } = room as unknown as { match: { remove(player: number): void } };
+    match.remove(clients[0]!.id);
+    run(4);
+    expect(clients[1]!.all('over')).toEqual([]);
+    match.remove(clients[1]!.id);
+    run(4);
+    expect(
+      clients[1]!
+        .last('over')
+        .places.filter((p) => p.survived)
+        .every((p) => p.name.startsWith('電腦')),
+    ).toBe(true);
+  });
+});
+
 describe('a room that nobody uses', () => {
   it('counts as idle although its pages are open and send empty inputs', () => {
     const { room, clients, run, start, time } = setUp();

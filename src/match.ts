@@ -1,4 +1,5 @@
 import {
+  Computer,
   createMatch,
   compileScene,
   describe,
@@ -40,6 +41,8 @@ interface Seat {
   fewest: [now: number, before: number];
   ack: number;
   projector: Projector;
+  /** Plays instead of somebody at a keyboard. */
+  computer: Computer | null;
 }
 
 const wireDebris = ({ kind, x, y, z, ux, uy }: Debris): WireDebris => ({
@@ -66,7 +69,7 @@ export class Match {
   private readonly seats = new Map<number, Seat>();
 
   constructor(
-    players: { id: number; kind: string }[],
+    players: { id: number; kind: string; computer?: boolean }[],
     settings: Record<string, SettingValue>,
     { ownHouse, numbers }: { ownHouse: SceneFile | null; numbers: Numbers },
     seed: number,
@@ -96,6 +99,7 @@ export class Match {
         fewest: [0, 0],
         ack: 0,
         projector: new Projector(),
+        computer: p.computer ? new Computer(seed + i) : null,
       });
     });
   }
@@ -111,11 +115,18 @@ export class Match {
     const intents = new Map<number, Intent>();
     const windowEnds = this.world.tick % Math.round(this.world.hz * SPARE_WINDOW_SECONDS) === 0;
     for (const seat of this.seats.values()) {
+      if (seat.computer) {
+        const body = this.bodyOf(seat.player);
+        if (body) intents.set(seat.body, seat.computer.next(this.world, this.rules, body));
+        continue;
+      }
       if (windowEnds) seat.fewest = [Number.POSITIVE_INFINITY, seat.fewest[0]];
       intents.set(seat.body, this.nextIntent(seat));
       seat.fewest[0] = Math.min(seat.fewest[0], seat.missing > 0 ? -1 : seat.waiting.length);
     }
     step(this.world, this.rules, intents);
+    // With nobody left who plays, there is nothing to wait for.
+    if (![...this.seats.values()].some((s) => !s.computer && this.isAlive(s.player))) this.world.over = true;
   }
 
   private nextIntent(seat: Seat): Intent {

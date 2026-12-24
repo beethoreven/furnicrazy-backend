@@ -17,6 +17,7 @@ export interface Line {
 }
 interface Player {
   id: number;
+  slot: number;
   name: string;
   seat: string;
   kind: string;
@@ -28,10 +29,22 @@ interface Player {
   chat: Limiter;
 }
 
+/** Played by the server. It stays in its slot from match to match until the host takes it away. */
+interface ComputerSeat {
+  id: number;
+  slot: number;
+  name: string;
+}
+
 /** What the host may bring along as a file. */
 export type Brought = 'house' | 'numbers';
 const MOST_ISSUES = 8;
 const SECONDS = { awayInLobby: 20, awayInMatch: 60, afterLastHit: 3, betweenTurnNews: 1 };
+
+function anyKind() {
+  const kinds = readyFurniture();
+  return kinds[randomInt(kinds.length)]!;
+}
 
 /** `patience`: for how many seconds a lost connection may come back. */
 const hasLeft = (p: Player, now: number, patience: number) => p.gone || (!p.line && now - p.awaySince > patience);
@@ -40,6 +53,7 @@ export class Room {
   readonly code: string;
   private phase: 'lobby' | 'match' | 'results' = 'lobby';
   private players: Player[] = [];
+  private computers: ComputerSeat[] = [];
   private nextId = 1;
   private settings = usualSettings();
   private match: Match | null = null;
@@ -79,18 +93,18 @@ export class Room {
       this.match?.resend(known.id);
     } else {
       if (this.phase !== 'lobby') return 'started';
-      if (this.players.length >= classic.players[1]) return 'full';
+      if (this.freeSlots.length === 0) return 'full';
     }
-    const kinds = readyFurniture();
     const player: Player = known ?? {
       id: this.nextId++,
+      slot: this.freeSlots[0]!,
       name: uniqueName(
         name,
-        this.players.map((p) => p.name),
+        this.everybody.map((p) => p.name),
         LIMITS.nameLength,
       ),
       seat: randomBytes(16).toString('hex'),
-      kind: kinds[randomInt(kinds.length)]!,
+      kind: anyKind(),
       ready: false,
       line,
       awaySince: now,
@@ -149,6 +163,9 @@ export class Room {
         this.settings[message.id] = value;
         return this.tellRoom();
       }
+      case 'slot':
+        if (isHost && this.phase === 'lobby') this.setSlot(message.at, message.computer);
+        return;
       case 'start':
         if (!isHost || !this.canStart || this.waitsSince !== null) return;
         this.waitsSince = this.clock;
@@ -200,7 +217,30 @@ export class Room {
 
   get canStart() {
     const here = this.players.filter((p) => p.line);
-    return this.phase === 'lobby' && here.length >= classic.players[0] && here.every((p) => p.ready || p === this.host);
+    const enough = here.length > 0 && here.length + this.computers.length >= classic.players[0];
+    return this.phase === 'lobby' && enough && here.every((p) => p.ready || p === this.host);
+  }
+
+  private get everybody() {
+    return [...this.players, ...this.computers];
+  }
+  private get freeSlots() {
+    const taken = new Set(this.everybody.map((p) => p.slot));
+    return Array.from({ length: classic.players[1] }, (_, slot) => slot).filter((slot) => !taken.has(slot));
+  }
+  private setSlot(slot: number, wantsComputer: boolean) {
+    const others = this.computers.filter((c) => c.slot !== slot);
+    if (!wantsComputer) {
+      if (others.length === this.computers.length) return;
+      this.computers = others;
+    } else {
+      if (!this.freeSlots.includes(slot)) return;
+      const names = new Set(this.everybody.map((p) => p.name));
+      let number = 1;
+      while (names.has(`電腦 ${number}`)) number++;
+      this.computers.push({ id: this.nextId++, slot, name: `電腦 ${number}` });
+    }
+    this.tellRoom();
   }
 
   get isPlaying() {
@@ -235,13 +275,17 @@ export class Room {
   /** What is chosen is told only to the one who chose it. */
   private tellRoom(to = this.players) {
     const during = this.phase === 'match';
-    const players = this.players.map((p) => ({
+    const people = this.players.map((p) => ({
       id: p.id,
+      slot: p.slot,
+      computer: false,
       name: p.name,
       ready: during || p.ready,
       host: during ? p.id === this.hostAtStart : p === this.host,
       here: during || p.line !== null,
     }));
+    const computers = this.computers.map((c) => ({ ...c, computer: true, ready: true, host: false, here: true }));
+    const players = [...people, ...computers].toSorted((a, b) => a.slot - b.slot);
     const { phase, settings } = this;
     const brought = { ownHouse: this.ownHouse?.name ?? null, ownNumbers: this.ownNumbers?.name ?? null };
     const waiting = this.waitsSince !== null;
@@ -257,7 +301,7 @@ export class Room {
     this.waitsSince = null;
     this.players = this.players.filter((p) => p.line);
     this.match = new Match(
-      this.players.map(({ id, kind }) => ({ id, kind })),
+      [...this.players.map(({ id, kind }) => ({ id, kind })), ...this.computers.map(({ id }) => ({ id, kind: anyKind(), computer: true }))],
       this.settings,
       { ownHouse: this.ownHouse, numbers: this.settings.numbers === OWN && this.ownNumbers ? this.ownNumbers.numbers : this.published.current },
       randomInt(2 ** 31),
@@ -327,7 +371,7 @@ export class Room {
     this.endsAt ||= now + SECONDS.afterLastHit;
     if (now < this.endsAt) return;
     this.phase = 'results';
-    const nameOf = (id: number) => this.players.find((p) => p.id === id)?.name ?? '';
+    const nameOf = (id: number) => this.everybody.find((p) => p.id === id)?.name ?? '';
     this.results = { t: 'over', places: match.places().map((p) => ({ ...p, name: nameOf(p.player) })) };
     this.tell(this.results);
     this.match = null;
