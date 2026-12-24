@@ -2,7 +2,7 @@ import { fingerprint, PUBLISHED } from 'furnicrazy-core/content';
 import type { AddressInfo } from 'node:net';
 import { Packr } from 'msgpackr';
 import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from 'furnicrazy-core/protocol';
-import { houseById } from 'furnicrazy-core/content';
+import { practiceHouse } from 'furnicrazy-core/content';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { startServer } from '../src/server.ts';
@@ -78,7 +78,7 @@ describe('server', () => {
       const response = await fetch(`http://${address}/rooms/${room}/house`, { method: 'POST', body, headers: { 'x-seat': as, origin } });
       return [response.status, ((await response.json()) as { issues?: string[] }).issues];
     };
-    const mine = JSON.stringify({ ...houseById('paper_house'), name: '我家' });
+    const mine = JSON.stringify({ ...practiceHouse.scene, name: '我家' });
     expect(await bring(mine, 'someone else')).toEqual([403, []]);
     expect((await bring(mine, seat, 'https://elsewhere.example'))[0]).toBe(404);
     expect(await bring('{')).toEqual([422, ['the file is not valid JSON']]);

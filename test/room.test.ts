@@ -1,3 +1,4 @@
+import { houses } from 'furnicrazy-core/content';
 import type { Farewell, ServerMessage, Snapshot } from 'furnicrazy-core/protocol';
 import { describe, expect, it } from 'vitest';
 import { PublishedNumbers } from '../src/numbers.ts';
@@ -75,21 +76,22 @@ describe('lobby', () => {
 
   it('lets only the host change settings, within bounds', () => {
     const { room, clients } = setUp();
-    room.receive(clients[1]!.id, clients[1]!, { t: 'setting', id: 'decoys', value: 12 });
-    expect(clients[0]!.last('room').settings.decoys).toBe(10);
-    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'decoys', value: 9999 });
-    expect(clients[1]!.last('room').settings.decoys).toBe(20);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'setting', id: 'decoys', value: 'few' });
+    expect(clients[0]!.last('room').settings.decoys).toBe('usual');
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'decoys', value: 'many' });
+    expect(clients[1]!.last('room').settings.decoys).toBe('many');
   });
 
   it('plays the mode and the house that the host chose', () => {
+    const other = houses.at(-1)!.scene.id;
     const { room, clients, run, start } = setUp();
     room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'mode', value: 'babies' });
-    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: 'two_storeys' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: other });
     room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'house', value: 'own' });
-    expect(clients[1]!.last('room').settings).toMatchObject({ mode: 'babies', house: 'two_storeys' });
+    expect(clients[1]!.last('room').settings).toMatchObject({ mode: 'babies', house: other });
     start();
     run(1);
-    expect(clients[1]!.last('start')).toMatchObject({ mode: 'babies', scene: { id: 'two_storeys' } });
+    expect(clients[1]!.last('start')).toMatchObject({ mode: 'babies', scene: { id: other } });
   });
 
   it('holds eight and hands the say on when the host leaves', () => {

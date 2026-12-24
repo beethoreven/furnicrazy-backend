@@ -43,6 +43,7 @@ export class Room {
   private nextId = 1;
   private settings = usualSettings();
   private match: Match | null = null;
+  private lastHouse: string | undefined;
   private ownHouse: SceneFile | null = null;
   private ownNumbers: Tuning | null = null;
   private readonly published: PublishedNumbers;
@@ -222,7 +223,9 @@ export class Room {
       this.settings,
       { ownHouse: this.ownHouse, numbers: this.settings.numbers === OWN && this.ownNumbers ? this.ownNumbers.numbers : this.published.current },
       randomInt(2 ** 31),
+      this.lastHouse,
     );
+    this.lastHouse = this.match.scene.id;
     this.hostAtStart = this.host?.id ?? 0;
     this.phase = 'match';
     this.endsAt = 0;

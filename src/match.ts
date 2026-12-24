@@ -14,7 +14,7 @@ import {
   type World,
   type SceneFile,
 } from 'furnicrazy-core';
-import { houseById, makeRules, modeFor, objectRules, OWN, readyFurniture, type Numbers, type SettingValue } from 'furnicrazy-core/content';
+import { houseFor, makeRules, modeFor, objectRules, OWN, readyFurniture, type Numbers, type SettingValue } from 'furnicrazy-core/content';
 import type { ClientMessage, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
 import { Projector } from './projector.ts';
 
@@ -70,8 +70,10 @@ export class Match {
     settings: Record<string, SettingValue>,
     { ownHouse, numbers }: { ownHouse: SceneFile | null; numbers: Numbers },
     seed: number,
+    /** The house of the match before this one. */
+    before?: string,
   ) {
-    this.scene = settings.house === OWN && ownHouse ? ownHouse : houseById(String(settings.house));
+    this.scene = settings.house === OWN && ownHouse ? ownHouse : houseFor(String(settings.house), seed, players.length, before);
     this.numbers = numbers;
     this.rules = makeRules(modeFor(settings), numbers);
     const scene = compileScene(sceneSchema.parse(this.scene), objectRules);
