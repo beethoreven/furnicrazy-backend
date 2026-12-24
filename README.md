@@ -9,11 +9,15 @@
 - **每位玩家收到的資料都不一樣。** 看不到的東西不送。看得到的傢俱用隨機代號，每位玩家各自一套，離開視線後就換新的，所以無法追蹤誰是玩家。
 - **斷線可以接回。** 對戰中斷線的傢俱留在原地，其他人不會知道；60 秒沒回來就出局。
 - **房間只存在記憶體。** 伺服器重開時，進行中的對戰會結束。
+- **空位可以放電腦玩家。** 每個房間有 8 個位子，房主決定哪些空著、哪些放電腦，加入的人坐空位。只剩電腦時對戰就結束。
+- **傢俱後台要登入。** Google 只在登入時確認一次是誰，之後用伺服器自己簽的通行證，不保存任何帳號資料。沒有通行證，不能把調過的數值帶進房間。
 - **對戰輪流進行。** 房間可以隨便開。同時進行的對戰到達上限時，後面的房間排隊，輪到就自動開始。有人在等的時候，5 分鐘沒有任何操作的對戰會結束。
 
 | 檔案 | 內容 |
 |---|---|
-| `src/server.ts` | 連線、房間代碼、流量限制；`/health` 回報版本和目前用的是哪一份數值 |
+| `src/server.ts` | 連線、房間代碼、流量限制；`/health` 回報版本、目前用的是哪一份數值、登入設定好了沒有 |
+| `src/accounts.ts` | 檢查 Google 的登入、簽發和檢查通行證 |
+| `src/turns.ts` | 對戰太多時，房間怎麼輪流 |
 | `src/room.ts` | 等待室、開始與結束、聊天 |
 | `src/match.ts` | 一場對戰 |
 | `src/house.ts` | 檢查玩家自己的房子 |
@@ -39,6 +43,11 @@ npm test
 | `MAX_MATCHES` | 最多同時幾場對戰 | `2` |
 | `MAX_CONNECTIONS` | 最多幾條連線 | `100` |
 | `NUMBERS_URL` | 最新的正式數值在哪裡。讀不到就用上一份 | 沒有設定，用套件裡的 |
+| `GOOGLE_CLIENT_ID` | 傢俱後台在 Google 的用戶端編號，跟網頁用的是同一個 | 沒有設定，誰都不能登入 |
+| `PERMITTED_USER` | 可以用傢俱後台的 Google 帳號，用逗號分開 | 沒有設定，誰都不能登入 |
+| `SESSION_SECRET` | 簽通行證用的密鑰，至少 32 個字的亂數。換掉之後所有人都要重新登入 | 沒有設定，誰都不能登入 |
+
+用戶端編號在 Google Cloud 的「Clients」建立，類型選網頁應用程式，「Authorized JavaScript origins」只填正式網站的網址。本機測試要另外建一個用戶端，填 `http://localhost` 和 `http://localhost:5173`；正式的用戶端不要加本機的網址。
 
 部署到 Render：在 Render 新增 Blueprint，選這個 repo，會照 `render.yaml` 建立服務。`main` 的檢查通過後自動部署。
 
@@ -55,11 +64,15 @@ The server decides everything. Players only send what they want to do; the serve
 - **Every player receives different data.** Nothing out of sight is sent. Furniture in sight has random ids of the viewer's own that change once it has left sight, so nobody can track who is a player.
 - **A lost connection can be resumed.** The furniture stays where it is and nobody else is told; after 60 seconds it is out.
 - **Rooms live in memory.** Restarting the server ends running matches.
+- **Computer players can take empty places.** A room has 8 slots; the host decides which stay empty and which get a computer, and whoever joins takes an empty one. A match ends when only computers are left.
+- **The back office takes a sign-in.** Google says once who somebody is; from then on a pass signed by this server counts, and nothing about any account is stored. Without a pass nobody can bring tuned numbers into a room.
 - **Matches take turns.** Any number of rooms can be open. When as many matches as allowed are being played, further rooms wait in line and begin by themselves. A match in which nobody has done anything for 5 minutes ends when others wait.
 
 | File | Contents |
 |---|---|
-| `src/server.ts` | Connections, room codes, rate limits; `/health` tells the version and which numbers are in use |
+| `src/server.ts` | Connections, room codes, rate limits; `/health` tells the version, which numbers are in use, and whether the sign-in is set up |
+| `src/accounts.ts` | Checking sign-ins with Google, giving and checking passes |
+| `src/turns.ts` | How rooms take turns when there are too many matches |
 | `src/room.ts` | Lobby, start and end, chat |
 | `src/match.ts` | One match |
 | `src/house.ts` | Checking houses that players bring |
@@ -85,5 +98,10 @@ To change `furnicrazy-core` at the same time, put it in the folder next to this 
 | `MAX_MATCHES` | Most matches at the same time | `2` |
 | `MAX_CONNECTIONS` | Most connections | `100` |
 | `NUMBERS_URL` | Where the newest published numbers are. If they cannot be read, the last ones stay | unset, those in the package |
+| `GOOGLE_CLIENT_ID` | Client id of the back office at Google, the same as the page uses | unset, nobody can sign in |
+| `PERMITTED_USER` | Google accounts that may use the back office, separated by commas | unset, nobody can sign in |
+| `SESSION_SECRET` | Signs the passes; at least 32 random characters. Changing it signs everybody out | unset, nobody can sign in |
+
+The client id is made under "Clients" in Google Cloud, as a web application whose only authorized JavaScript origin is the published site. For local tests make a second client with `http://localhost` and `http://localhost:5173`; do not add local addresses to the published one.
 
 To deploy on Render, add a Blueprint there and choose this repository; `render.yaml` describes the service. It deploys by itself once the checks on `main` pass.
