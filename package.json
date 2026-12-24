@@ -17,7 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "furnicrazy-core": "https://github.com/beethoreven/furnicrazy-core/releases/download/v0.1.0/furnicrazy-core-0.1.0.tgz",
+    "furnicrazy-core": "https://github.com/beethoreven/furnicrazy-core/releases/download/v0.2.0/furnicrazy-core-0.2.0.tgz",
     "msgpackr": "^2.1.4",
     "ws": "^8.23.4"
   },
