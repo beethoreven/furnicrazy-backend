@@ -4,6 +4,7 @@ import {
   describe,
   facingToStep,
   sceneSchema,
+  standings,
   step,
   toCentimetre,
   viewOf,
@@ -15,7 +16,7 @@ import {
   type SceneFile,
 } from 'furnicrazy-core';
 import { houseFor, makeRules, modeFor, objectRules, OWN, readyFurniture, type Numbers, type SettingValue } from 'furnicrazy-core/content';
-import type { ClientMessage, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
+import type { ClientMessage, Place, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
 import { Projector } from './projector.ts';
 
 export const TICKS_PER_SNAPSHOT = 2;
@@ -63,7 +64,6 @@ export class Match {
   readonly numbers: Numbers;
   readonly world: World;
   private readonly seats = new Map<number, Seat>();
-  private announced = 0;
 
   constructor(
     players: { id: number; kind: string }[],
@@ -151,6 +151,7 @@ export class Match {
       ack: seat.ack,
       spare: body ? Math.min(...seat.fewest) : 0,
       me: body ? ownBody(body) : null,
+      broke: world.broke[seat.body] ?? 0,
       on,
       off,
       debris: (view ? view.debris : world.debris).map(wireDebris),
@@ -174,12 +175,9 @@ export class Match {
     if (body) this.world.damage.push({ to: body.id, by: 0, amount: Number.MAX_SAFE_INTEGER, cause: 'left' });
   }
 
-  /** Players whose furniture broke since the last call. */
-  newlyOut(): number[] {
-    const out = this.world.out.flat();
-    const fresh = out.slice(this.announced);
-    this.announced = out.length;
-    return fresh.map((id) => this.playerOf(id));
+  /** Players whose furniture broke in the last tick, and those it counts for. */
+  newlyOut(): { player: number; by: number[] }[] {
+    return this.world.events.flatMap((e) => (e.type === 'eliminated' ? [{ player: this.playerOf(e.body), by: e.by.map(this.playerOf) }] : []));
   }
 
   private playerOf = (body: number) => [...this.seats.values()].find((s) => s.body === body)!.player;
@@ -188,16 +186,8 @@ export class Match {
     return this.world.bodies.filter((b) => b.actor).length;
   }
 
-  /** Final places, best first; those who went out together share one. */
-  places(): { player: number; kind: string; place: number }[] {
-    const groups = [...this.world.out].reverse();
-    const winners = this.world.bodies.filter((b) => b.actor).map((b) => b.id);
-    if (winners.length > 0) groups.unshift(winners);
-    let place = 1;
-    return groups.flatMap((group) => {
-      const shared = group.map((id) => ({ player: this.playerOf(id), kind: this.seats.get(this.playerOf(id))!.kind, place }));
-      place += group.length;
-      return shared;
-    });
+  /** How everybody has done, best first. */
+  places(): Omit<Place, 'name'>[] {
+    return standings(this.world, this.rules).map(({ body, ...how }) => ({ ...how, player: this.playerOf(body) }));
   }
 }

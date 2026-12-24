@@ -1,42 +1,10 @@
 import { houses } from 'furnicrazy-core/content';
-import type { Farewell, ServerMessage, Snapshot } from 'furnicrazy-core/protocol';
+import type { World } from 'furnicrazy-core';
+import type { Snapshot } from 'furnicrazy-core/protocol';
 import { describe, expect, it } from 'vitest';
 import { PublishedNumbers } from '../src/numbers.ts';
-import { Room, type Line } from '../src/room.ts';
-
-type Of<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
-class Client implements Line {
-  got: ServerMessage[] = [];
-  closed: Farewell | null = null;
-  id = 0;
-  send = (message: ServerMessage) => void this.got.push(structuredClone(message));
-  isClear = () => true;
-  close = (why: Farewell) => void (this.closed = why);
-  all = <T extends ServerMessage['t']>(t: T) => this.got.filter((m): m is Of<T> => m.t === t);
-  last = <T extends ServerMessage['t']>(t: T) => this.all(t).at(-1)!;
-}
-
-function setUp(names = ['甲', '乙'], published?: PublishedNumbers) {
-  const room = new Room('ABCDE', published);
-  const clients = names.map((name) => {
-    const c = new Client();
-    c.id = room.join(c, name, undefined, 0) as number;
-    return c;
-  });
-  let now = 0;
-  const run = (seconds: number, each: () => void = () => {}) => {
-    for (let i = 0; i < seconds * 30; i++) {
-      now += 1 / 30;
-      each();
-      room.run(now);
-    }
-  };
-  const start = () => {
-    for (const c of clients) room.receive(c.id, c, { t: 'ready', on: true });
-    room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
-  };
-  return { room, clients, run, start, time: () => now };
-}
+import { takeTurns } from '../src/turns.ts';
+import { Client, setUp } from './helpers.ts';
 
 describe('lobby', () => {
   it('gives everybody a name of their own and the first one the say', () => {
@@ -71,6 +39,7 @@ describe('lobby', () => {
     room.receive(clients[1]!.id, clients[1]!, { t: 'start' });
     expect(clients[0]!.all('start')).toEqual([]);
     room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
+    takeTurns([room], 1, 0);
     expect(clients.map((c) => c.all('start').length)).toEqual([1, 1]);
   });
 
@@ -203,6 +172,7 @@ describe('match', () => {
 
   it('ends when the others stay away, with places, and returns to the lobby', () => {
     const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'seconds', value: '0' });
     start();
     run(1);
     room.leave(clients[1]!.id, clients[1]!, time());
@@ -216,7 +186,7 @@ describe('match', () => {
     expect(clients[0]!.last('over').places.map((p) => [p.name, p.place])).toEqual([
       ['甲', 1],
       ['丙', 2],
-      ['乙', 3],
+      ['乙', 2],
     ]);
     room.receive(clients[0]!.id, clients[0]!, { t: 'lobby' });
     expect(clients[0]!.last('room').phase).toBe('lobby');
@@ -253,9 +223,33 @@ describe('match', () => {
     expect(back.last('snap').me).not.toBeNull();
   });
 
+  it('is won by points, and only whoever broke something is told that it counts for them', () => {
+    const { room, clients, run, start } = setUp(['甲', '乙', '丙', '丁']);
+    start();
+    expect(clients[1]!.last('start').seconds).toBe(60);
+    run(0.5);
+    const { match } = room as unknown as { match: { world: World; seats: Map<number, { body: number }> } };
+    const bodyOf = (i: number) => match.seats.get(clients[i]!.id)!.body;
+    match.world.damage.push({ to: bodyOf(1), by: bodyOf(0), amount: 1, cause: 'test' });
+    run(0.2);
+    expect(clients.map((c) => [c.last('out').yours, c.last('snap').broke])).toEqual([[true, 1], [false, 0], [false, 0], [false, 0]]); // prettier-ignore
+    run(57);
+    expect(clients[1]!.all('over')).toEqual([]);
+    run(6);
+    expect(clients[1]!.all('over')).toHaveLength(1);
+    const { places } = clients[1]!.last('over');
+    expect(places.map((p) => p.place)).toEqual([1, 2, 2, 4]);
+    expect(Object.fromEntries(places.map((p) => [p.name, [p.points, p.broke, p.survived]]))).toEqual({
+      甲: [3, 1, true],
+      丙: [2, 0, true],
+      丁: [2, 0, true],
+      乙: [0, 0, false],
+    });
+  });
+
   it('ends when the time that the host has set is up', () => {
     const { room, clients, run, start } = setUp();
-    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'minutes', value: '3' });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'seconds', value: '180' });
     start();
     expect(clients[1]!.last('start').seconds).toBe(180);
     run(178);

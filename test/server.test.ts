@@ -13,7 +13,7 @@ let server: ReturnType<typeof startServer>;
 let address = '';
 
 beforeAll(async () => {
-  server = startServer({ port: 0, origins: [page], maxRooms: 8, maxConnections: 20, numbersAddress: '' });
+  server = startServer({ port: 0, origins: [page], maxMatches: 8, maxConnections: 20, numbersAddress: '' });
   await new Promise((done) => server.http.once('listening', done));
   address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
 });
@@ -116,34 +116,52 @@ describe('server', () => {
     guest.socket.close();
   });
 
-  it('gives the room of those who do nothing to those who need one, but never the room of others', async () => {
-    const small = startServer({ port: 0, origins: [page], maxRooms: 1, maxConnections: 20, numbersAddress: '' });
+  it('opens any number of rooms, and lets matches take turns', async () => {
+    const small = startServer({ port: 0, origins: [page], maxMatches: 1, maxConnections: 6, numbersAddress: '' });
     await new Promise((done) => small.http.once('listening', done));
     const usual = address;
     address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
+    const pair = async () => {
+      const [a, b] = [connect(), connect()];
+      await a.opened;
+      a.hello();
+      const { room } = await a.until('welcome');
+      await b.opened;
+      b.hello({ room, name: '乙' });
+      await b.until('welcome');
+      b.send({ t: 'ready', on: true });
+      await new Promise((r) => setTimeout(r, 50));
+      a.send({ t: 'start' });
+      return [a, b] as const;
+    };
     try {
-      const first = connect();
-      await first.opened;
-      first.hello();
-      await first.until('welcome');
-      const second = connect();
-      await second.opened;
-      second.hello();
-      expect((await second.until('bye')).why).toBe('busy');
-      const [room] = small.rooms.values();
-      (room as unknown as { activeAt: number }).activeAt -= 700;
-      const third = connect();
-      await third.opened;
-      third.hello();
-      await third.until('welcome');
-      expect((await first.until('bye')).why).toBe('idle');
-      expect(small.rooms.size).toBe(1);
-      third.socket.close();
+      // Whoever opens rooms and leaves them again does not use them up.
+      for (let i = 0; i < 12; i++) {
+        const passing = connect();
+        await passing.opened;
+        passing.hello();
+        await passing.until('welcome');
+        passing.send({ t: 'leave' });
+        passing.socket.close();
+        await new Promise((done) => passing.socket.once('close', done));
+      }
+      const first = await pair();
+      await first[0].until('start');
+      const second = await pair();
+      expect(await second[1].until('queue')).toMatchObject({ ahead: 0 });
+      expect(second[1].got.findLast((m) => m.t === 'room')).toMatchObject({ phase: 'lobby', waiting: true });
+      expect(await (await fetch(`http://${address}/health`)).json()).toMatchObject({ matches: 1 });
+      for (const c of first) c.send({ t: 'leave' });
+      await second[1].until('start', 6);
+      const extra = [connect(), connect(), connect()];
+      await Promise.all(extra.map((c) => c.opened));
+      expect((await extra[2]!.until('bye')).why).toBe('busy');
+      for (const c of [...first, ...second, ...extra]) c.socket.close();
     } finally {
       address = usual;
       await small.stop();
     }
-  });
+  }, 15_000);
 
   it('turns away other pages, other versions, nonsense and oversized messages', async () => {
     expect(await connect('https://elsewhere.example').opened).toBe(false);

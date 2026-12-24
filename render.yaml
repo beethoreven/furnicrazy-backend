@@ -14,7 +14,7 @@ services:
       - key: ALLOWED_ORIGINS
         value: https://furnicrazy.github.io
       # The free plan has a tenth of a processor.
-      - key: MAX_ROOMS
+      - key: MAX_MATCHES
         value: "2"
       # Changes to this file take effect without a new version.
       - key: NUMBERS_URL

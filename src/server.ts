@@ -7,14 +7,16 @@ import type { Config } from './config.ts';
 import { Limiter } from './limiter.ts';
 import { PublishedNumbers } from './numbers.ts';
 import { Room, type Brought, type Line } from './room.ts';
+import { takeTurns } from './turns.ts';
 
 /** Without characters that are easily mistaken for others. */
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const EMPTY_ROOM_SECONDS = 60;
+/** Long enough to send somebody the link from a phone, which cuts off pages in the background. */
+const EMPTY_ROOM_SECONDS = 600;
 const HEARTBEAT_SECONDS = 20;
 const HELLO_SECONDS = 10;
-/** A room in which nobody has done anything for this long has to make way when all are taken. */
-const IDLE_SECONDS = 600;
+/** So many connections above the limit still get an answer, namely that there are too many. */
+const SPARE_CONNECTIONS = 20;
 /** Above this many bytes on their way, snapshots wait. */
 const CROWDED_BYTES = 32_768;
 
@@ -41,7 +43,8 @@ export function startServer(config: Config) {
     if (request.method === 'GET' && request.url === '/health') {
       void published.refresh();
       // By the mark, whoever publishes numbers sees when they have arrived here.
-      return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION, numbers: published.mark });
+      const matches = [...rooms.values()].filter((r) => r.isPlaying).length;
+      return answer(200, { ok: true, protocol: PROTOCOL, core: CORE_VERSION, numbers: published.mark, rooms: rooms.size, matches });
     }
     const [, code, what] = /^\/rooms\/([A-Z0-9]{5})\/(house|numbers)$/.exec(request.url ?? '') ?? [];
     if (!code || !allowed) return answer(404, {});
@@ -63,15 +66,15 @@ export function startServer(config: Config) {
     path: '/ws',
     maxPayload: LIMITS.messageBytes,
     perMessageDeflate: false,
-    verifyClient: ({ origin }: { origin?: string }) => config.origins.includes(origin ?? '') && sockets.clients.size < config.maxConnections,
+    verifyClient: ({ origin }: { origin?: string }) =>
+      config.origins.includes(origin ?? '') && sockets.clients.size < config.maxConnections + SPARE_CONNECTIONS,
   });
 
   const newRoom = () => {
-    if (rooms.size >= config.maxRooms) {
-      const idlest = [...rooms.values()].reduce((a, b) => (b.idleFor(seconds()) > a.idleFor(seconds()) ? b : a));
-      if (idlest.idleFor(seconds()) < IDLE_SECONDS) return null;
-      idlest.close('idle');
-      rooms.delete(idlest.code);
+    // Nobody is in more than one room, so there are always empty ones among so many.
+    if (rooms.size >= config.maxConnections * 2) {
+      const empty = [...rooms.values()].filter((r) => r.emptySince !== null).toSorted((a, b) => a.emptySince! - b.emptySince!);
+      rooms.delete(empty[0]?.code ?? '');
     }
     let code: string;
     do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
@@ -83,6 +86,7 @@ export function startServer(config: Config) {
 
   sockets.on('connection', (socket) => {
     const line = lineTo(socket);
+    if (sockets.clients.size > config.maxConnections) return line.close('busy');
     const flow = new Limiter(LIMITS.messagesPerSecond, 1 / LIMITS.messagesPerSecond);
     let place: { room: Room; id: number } | null = null;
     let heard = true;
@@ -109,7 +113,7 @@ export function startServer(config: Config) {
       if (message.t !== 'hello') return line.close('bad');
       if (message.protocol !== PROTOCOL || message.core !== CORE_VERSION) return line.close('version');
       const room = message.room ? rooms.get(message.room) : newRoom();
-      if (!room) return line.close(message.room ? 'unknown_room' : 'busy');
+      if (!room) return line.close('unknown_room');
       const result = room.join(line, message.name, message.seat, seconds());
       if (typeof result === 'string') return line.close(result);
       place = { room, id: result };
@@ -122,6 +126,7 @@ export function startServer(config: Config) {
       room.run(now);
       if (room.emptySince !== null && now - room.emptySince > EMPTY_ROOM_SECONDS) rooms.delete(code);
     }
+    takeTurns(rooms.values(), config.maxMatches, now);
   }, 1000 / 60);
 
   http.listen(config.port);

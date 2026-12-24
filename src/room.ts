@@ -1,6 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { TICKS_PER_SECOND, type SceneFile } from 'furnicrazy-core';
-import { allowedValue, classic, OWN, readTuning, readyFurniture, usualSettings, type Tuning } from 'furnicrazy-core/content';
+import { allowedValue, classic, modeFor, OWN, readTuning, readyFurniture, usualSettings, type Tuning } from 'furnicrazy-core/content';
 import { checkedHouse } from './house.ts';
 import { LIMITS, type ClientMessage, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
 import { Limiter } from './limiter.ts';
@@ -31,7 +31,7 @@ interface Player {
 /** What the host may bring along as a file. */
 export type Brought = 'house' | 'numbers';
 const MOST_ISSUES = 8;
-const SECONDS = { awayInLobby: 20, awayInMatch: 60, afterLastHit: 3 };
+const SECONDS = { awayInLobby: 20, awayInMatch: 60, afterLastHit: 3, betweenTurnNews: 1 };
 
 /** `patience`: for how many seconds a lost connection may come back. */
 const hasLeft = (p: Player, now: number, patience: number) => p.gone || (!p.line && now - p.awaySince > patience);
@@ -60,6 +60,9 @@ export class Room {
   private readonly uploads: Record<Brought, Limiter> = { house: new Limiter(5, 2), numbers: new Limiter(12, 0.5) };
   /** When the last player left, or null while somebody is here. */
   emptySince: number | null = 0;
+  /** Since when it has been waiting for its turn to play, or null if it does not want to. */
+  waitsSince: number | null = null;
+  private turnToldAt = 0;
 
   constructor(code: string, published = new PublishedNumbers('')) {
     this.code = code;
@@ -109,6 +112,8 @@ export class Room {
   leave(id: number, line: Line, now: number) {
     const player = this.players.find((p) => p.id === id);
     if (!player || player.line !== line) return;
+    // Whoever has the say next has not asked to start.
+    if (player === this.host) this.waitsSince = null;
     player.line = null;
     player.awaySince = now;
     // Furniture that does nothing would give itself away if the others were told whose it is.
@@ -145,8 +150,14 @@ export class Room {
         return this.tellRoom();
       }
       case 'start':
-        if (isHost && this.canStart) this.start();
+        if (!isHost || !this.canStart || this.waitsSince !== null) return;
+        this.waitsSince = this.clock;
+        this.turnToldAt = 0;
         return;
+      case 'stay':
+        if (!isHost || this.waitsSince === null) return;
+        this.waitsSince = null;
+        return this.tellRoom();
       case 'lobby':
         if (isHost && this.phase === 'results') this.backToLobby();
         return;
@@ -187,9 +198,34 @@ export class Room {
     return this.players.find((p) => p.line) ?? this.players[0];
   }
 
-  private get canStart() {
+  get canStart() {
     const here = this.players.filter((p) => p.line);
     return this.phase === 'lobby' && here.length >= classic.players[0] && here.every((p) => p.ready || p === this.host);
+  }
+
+  get isPlaying() {
+    return this.phase === 'match';
+  }
+  /** Until the match is over at the latest, with the results. */
+  get secondsLeft() {
+    if (this.endsAt) return this.endsAt - this.clock;
+    const { world, rules } = this.match!;
+    return (rules.mode.seconds ?? Infinity) - world.tick / world.hz + SECONDS.afterLastHit;
+  }
+  /** How long a match with the present settings takes at most. */
+  get longestMatch() {
+    return (modeFor(this.settings).seconds ?? Infinity) + SECONDS.afterLastHit;
+  }
+  /** Ends the match as if its time were up. */
+  endMatch() {
+    if (this.match) this.match.world.over = true;
+  }
+  tellTurn(ahead: number, seconds: number | null, now: number) {
+    if (now - this.turnToldAt < SECONDS.betweenTurnNews) return;
+    // The first time, the room itself does not know yet that it has to wait.
+    if (this.turnToldAt === 0) this.tellRoom();
+    this.turnToldAt = now;
+    this.tell({ t: 'queue', ahead, seconds });
   }
 
   private tell(message: ServerMessage) {
@@ -208,7 +244,8 @@ export class Room {
     }));
     const { phase, settings } = this;
     const brought = { ownHouse: this.ownHouse?.name ?? null, ownNumbers: this.ownNumbers?.name ?? null };
-    for (const p of to) p.line?.send({ t: 'room', phase, players, settings, pick: p.kind, ...brought });
+    const waiting = this.waitsSince !== null;
+    for (const p of to) p.line?.send({ t: 'room', phase, players, settings, pick: p.kind, ...brought, waiting });
   }
 
   private startMessage(): ServerMessage {
@@ -216,7 +253,8 @@ export class Room {
     return { t: 'start', scene, numbers, mode: rules.mode.id, seconds: rules.mode.seconds, hz: TICKS_PER_SECOND, ticksPerSnapshot: TICKS_PER_SNAPSHOT };
   }
 
-  private start() {
+  start() {
+    this.waitsSince = null;
     this.players = this.players.filter((p) => p.line);
     this.match = new Match(
       this.players.map(({ id, kind }) => ({ id, kind })),
@@ -279,11 +317,13 @@ export class Room {
     const match = this.match!;
     for (const p of this.players) if (hasLeft(p, now, SECONDS.awayInMatch)) match.remove(p.id);
     match.tick();
-    if (match.world.tick % TICKS_PER_SNAPSHOT === 0 || match.world.winners) {
+    if (match.world.tick % TICKS_PER_SNAPSHOT === 0 || match.world.over) {
       for (const p of this.players) if (p.line?.isClear()) p.line.send(match.snapshot(p.id));
     }
-    for (const player of match.newlyOut()) this.tell({ t: 'out', player, left: match.left });
-    if (!match.world.winners) return;
+    for (const { player, by } of match.newlyOut()) {
+      for (const p of this.players) p.line?.send({ t: 'out', player, left: match.left, yours: by.includes(p.id) });
+    }
+    if (!match.world.over) return;
     this.endsAt ||= now + SECONDS.afterLastHit;
     if (now < this.endsAt) return;
     this.phase = 'results';
