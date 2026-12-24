@@ -119,11 +119,11 @@ export class Match {
   private nextIntent(seat: Seat): Intent {
     const next = seat.waiting.shift();
     if (next) {
-      const { mx, my, press } = next;
+      const { mx, my, press, use } = next;
       seat.ack = next.seq;
       seat.missing = 0;
-      seat.last = { mx, my };
-      return press ? { mx, my, press } : { mx, my };
+      seat.last = { mx, my, use };
+      return { ...seat.last, press };
     }
     return ++seat.missing <= BRIDGED_TICKS ? seat.last : { mx: 0, my: 0 };
   }
@@ -152,7 +152,7 @@ export class Match {
       on,
       off,
       debris: (view ? view.debris : world.debris).map(wireDebris),
-      movers: (view ? view.movers : world.movers).map(({ id, open }) => [id, open]),
+      movers: (view ? view.movers : world.movers).map(({ id, open, opening }) => [id, open, opening]),
     };
   }
 

@@ -75,10 +75,10 @@ describe('lobby', () => {
 
   it('lets only the host change settings, within bounds', () => {
     const { room, clients } = setUp();
-    room.receive(clients[1]!.id, clients[1]!, { t: 'setting', id: 'furniture', value: 12 });
-    expect(clients[0]!.last('room').settings.furniture).toBe(30);
-    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'furniture', value: 9999 });
-    expect(clients[1]!.last('room').settings.furniture).toBe(40);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'setting', id: 'decoys', value: 12 });
+    expect(clients[0]!.last('room').settings.decoys).toBe(10);
+    room.receive(clients[0]!.id, clients[0]!, { t: 'setting', id: 'decoys', value: 9999 });
+    expect(clients[1]!.last('room').settings.decoys).toBe(20);
   });
 
   it('plays the mode and the house that the host chose', () => {

@@ -120,7 +120,7 @@ export class Room {
     const player = this.players.find((p) => p.id === id);
     // A connection that was replaced may still have messages on the way.
     if (!player || player.line !== line) return;
-    if (message.t !== 'in' || message.mx !== 0 || message.my !== 0 || message.press) this.activeAt = this.clock || this.activeAt;
+    if (message.t !== 'in' || message.mx !== 0 || message.my !== 0 || message.press || message.use) this.activeAt = this.clock || this.activeAt;
     const isHost = this.host === player;
     switch (message.t) {
       case 'in':
