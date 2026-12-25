@@ -85,16 +85,16 @@ describe('the eight slots of a room', () => {
     for (const at of [2, 4, 7]) room.receive(host.id, host, { t: 'slot', at, computer: true });
     // Neither onto somebody, nor twice, nor where there is no slot.
     for (const at of [0, 1, 4, 8]) room.receive(host.id, host, { t: 'slot', at, computer: true });
-    expect(slotsOf(guest)).toEqual(['0:甲', '1:乙', '2:*電腦 1', '4:*電腦 2', '7:*電腦 3']);
+    expect(slotsOf(guest)).toEqual(['0:甲', '1:乙', '2:*1', '4:*2', '7:*3']);
     const third = new Client();
     third.id = room.join(third, '丙', undefined, 0) as number;
     expect(slotsOf(host)).toContain('3:丙');
     room.receive(host.id, host, { t: 'slot', at: 2, computer: false });
     room.receive(host.id, host, { t: 'slot', at: 0, computer: false });
-    expect(slotsOf(host)).toEqual(['0:甲', '1:乙', '3:丙', '4:*電腦 2', '7:*電腦 3']);
+    expect(slotsOf(host)).toEqual(['0:甲', '1:乙', '3:丙', '4:*2', '7:*3']);
     // The name that has become free is used again.
     room.receive(host.id, host, { t: 'slot', at: 6, computer: true });
-    expect(slotsOf(host)).toContain('6:*電腦 1');
+    expect(slotsOf(host)).toContain('6:*1');
     // A place that somebody has left is empty again.
     room.leave(guest.id, guest, 0);
     run(121);
@@ -124,9 +124,15 @@ describe('the eight slots of a room', () => {
     expect(moved.length + (4 - match.world.bodies.filter((b) => b.actor).length)).toBeGreaterThan(0);
     run(classic.seconds! - 15);
     const { places } = clients[0]!.last('over');
-    expect(places.map((p) => p.name).toSorted()).toEqual(['甲', '電腦 1', '電腦 2', '電腦 3']);
+    expect(places.map((p) => p.name).toSorted()).toEqual(['1', '2', '3', '甲']);
+    expect(
+      places
+        .filter((p) => p.computer)
+        .map((p) => p.name)
+        .toSorted(),
+    ).toEqual(['1', '2', '3']);
     // They are still there for the next match.
-    expect(slotsOf(clients[0]!)).toEqual(['0:甲', '1:*電腦 1', '2:*電腦 2', '3:*電腦 3']);
+    expect(slotsOf(clients[0]!)).toEqual(['0:甲', '1:*1', '2:*2', '3:*3']);
   });
 
   /** Two people and three computers, a second into the match. */
@@ -150,7 +156,7 @@ describe('the eight slots of a room', () => {
     const { places } = watcher.last('over');
     const whole = places.filter((p) => p.survived);
     expect(whole.length === 1 || match.world.tick === classic.seconds! * 30, `${whole.length} left after ${match.world.tick} ticks`).toBe(true);
-    expect(whole.every((p) => p.name.startsWith('電腦'))).toBe(true);
+    expect(whole.every((p) => p.computer)).toBe(true);
     // Whoever is out sees it all.
     expect(watcher.last('snap').tick).toBe(match.world.tick);
   });
@@ -194,7 +200,7 @@ describe('beginning', () => {
     run(1);
     quiet.mockRestore();
     expect(room.isPlaying).toBe(false);
-    expect(clients[3]!.last('chat')).toMatchObject({ from: '', text: expect.stringContaining('擺不下') });
+    expect(clients[3]!.last('news').news).toEqual({ id: 'no_floor' });
     expect(clients[3]!.last('room')).toMatchObject({ phase: 'lobby', waiting: false });
     // Another house, and it goes on.
     Object.assign(room, { ownHouse: practiceHouse.scene });
@@ -276,9 +282,9 @@ describe('coming back', () => {
     const { room, clients } = setUp();
     room.receive(clients[1]!.id, clients[1]!, { t: 'ready', on: true });
     room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
-    room.turnDown('明天再來');
-    room.turnDown('明天再來');
-    expect(clients[1]!.all('chat').map((m) => m.text)).toEqual(['明天再來']);
+    room.turnDown({ id: 'used_up' });
+    room.turnDown({ id: 'used_up' });
+    expect(clients[1]!.all('news').map((m) => m.news)).toEqual([{ id: 'used_up' }]);
     expect(clients[1]!.last('room').waiting).toBe(false);
   });
 });

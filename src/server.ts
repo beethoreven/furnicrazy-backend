@@ -191,7 +191,7 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
         attempt('closing a room', () => room.close('unknown_room'));
       } else if (room.emptySince !== null && now - room.emptySince > EMPTY_ROOM_SECONDS) rooms.delete(code);
     }
-    if (traffic.isUsedUp()) for (const room of rooms.values()) room.turnDown('今天玩的人太多，伺服器的流量用完了。明天早上八點以後再來。');
+    if (traffic.isUsedUp()) for (const room of rooms.values()) room.turnDown({ id: 'used_up' });
     attempt('taking turns', () => takeTurns(rooms.values(), config.maxMatches, now));
   }, 1000 / 60);
 

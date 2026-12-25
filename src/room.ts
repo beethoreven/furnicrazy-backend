@@ -2,7 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { ContentError, TICKS_PER_SECOND, type SceneFile } from 'furnicrazy-core';
 import { allowedValue, classic, modeFor, OWN, readTuning, readyFurniture, usualSettings, type Tuning } from 'furnicrazy-core/content';
 import { checkedHouse } from './house.ts';
-import { LIMITS, type ClientMessage, type Farewell, type ServerMessage } from 'furnicrazy-core/protocol';
+import { LIMITS, type ClientMessage, type Farewell, type News, type ServerMessage } from 'furnicrazy-core/protocol';
 import { Limiter } from './limiter.ts';
 import { Match, TICKS_PER_SNAPSHOT } from './match.ts';
 import { PublishedNumbers } from './numbers.ts';
@@ -35,6 +35,7 @@ interface Player {
 interface ComputerSeat {
   id: number;
   slot: number;
+  /** Its number. */
   name: string;
 }
 
@@ -117,7 +118,7 @@ export class Room {
       slot: this.freeSlots[0]!,
       name: uniqueName(
         name,
-        this.everybody.map((p) => p.name),
+        this.players.map((p) => p.name),
         LIMITS.nameLength,
       ),
       seat: randomBytes(16).toString('hex'),
@@ -222,7 +223,7 @@ export class Room {
     line?.close('removed');
     this.code = this.move();
     for (const p of this.players) p.line?.send({ t: 'welcome', room: this.code, seat: p.seat, you: p.id });
-    this.tell({ t: 'chat', from: '', text: `房主請${player.name}離開了。房間代碼換成 ${this.code}，還沒進來的人要用新的連結。`, dead: false });
+    this.tell({ t: 'news', news: { id: 'removed', name: player.name, room: this.code } });
     this.tellRoom();
   }
 
@@ -279,10 +280,10 @@ export class Room {
       this.computers = others;
     } else {
       if (!this.freeSlots.includes(slot)) return;
-      const names = new Set(this.everybody.map((p) => p.name));
+      const names = new Set(this.computers.map((c) => c.name));
       let number = 1;
-      while (names.has(`電腦 ${number}`)) number++;
-      this.computers.push({ id: this.nextId++, slot, name: `電腦 ${number}` });
+      while (names.has(String(number))) number++;
+      this.computers.push({ id: this.nextId++, slot, name: String(number) });
     }
     this.tellRoom();
   }
@@ -305,10 +306,10 @@ export class Room {
     if (this.match) this.match.world.over = true;
   }
   /** Tells a room that wants to play why it cannot at the moment. */
-  turnDown(why: string) {
+  turnDown(why: News) {
     if (this.waitsSince === null) return;
     this.waitsSince = null;
-    this.tell({ t: 'chat', from: '', text: why, dead: false });
+    this.tell({ t: 'news', news: why });
     this.tellRoom();
   }
   tellTurn(ahead: number, seconds: number | null, now: number) {
@@ -374,8 +375,7 @@ export class Room {
     } catch (error) {
       const isFull = error instanceof ContentError;
       console.warn(`a match did not begin: ${error instanceof Error ? error.message : 'unknown reason'}`);
-      const text = isFull ? '這間房子擺不下大家的傢俱。請把擺放區加大，或換一間房子。' : '對戰沒有開始成功，請再試一次。';
-      this.tell({ t: 'chat', from: '', text, dead: false });
+      this.tell({ t: 'news', news: { id: isFull ? 'no_floor' : 'not_begun' } });
       this.tellRoom();
       return false;
     }
@@ -454,8 +454,8 @@ export class Room {
     if (now < this.endsAt) return;
     this.phase = 'results';
     this.resultsSince = now;
-    const nameOf = (id: number) => this.everybody.find((p) => p.id === id)?.name ?? '';
-    this.results = { t: 'over', places: match.places().map((p) => ({ ...p, name: nameOf(p.player) })) };
+    const who = (id: number) => ({ name: this.everybody.find((p) => p.id === id)?.name ?? '', computer: this.computers.some((c) => c.id === id) });
+    this.results = { t: 'over', places: match.places().map((p) => ({ ...p, ...who(p.player) })) };
     this.tell(this.results);
     this.match = null;
     this.tellRoom();

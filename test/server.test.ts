@@ -257,7 +257,7 @@ describe('server', () => {
     const moved = await host.until('welcome');
     expect(moved.room).not.toBe(room);
     expect(moved.seat).toBe(seat);
-    expect(host.got.findLast((m) => m.t === 'chat')).toMatchObject({ from: '', text: expect.stringContaining(moved.room) });
+    expect(host.got.findLast((m) => m.t === 'news')).toMatchObject({ news: { id: 'removed', room: moved.room } });
     for (const [again, why] of [
       [{ room, name: '陌生人' }, 'unknown_room'],
       [{ room, name: '陌生人', seat: stranger.seat }, 'unknown_room'],

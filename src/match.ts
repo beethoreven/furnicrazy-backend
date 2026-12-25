@@ -222,7 +222,7 @@ export class Match {
   }
 
   /** How everybody has done, best first. */
-  places(): Omit<Place, 'name'>[] {
+  places(): Omit<Place, 'name' | 'computer'>[] {
     return standings(this.world, this.rules).map(({ body, ...how }) => ({ ...how, player: this.playerOf(body) }));
   }
 }
