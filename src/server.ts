@@ -138,7 +138,10 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
     const address = addressOf(request);
     if (address) {
       const others = perAddress.get(address) ?? 0;
-      if (others >= config.maxPerAddress) return line.close('busy');
+      if (others >= config.maxPerAddress) {
+        console.warn(`an address has all of its connections; ${perAddress.size} addresses are connected`);
+        return line.close('busy');
+      }
       perAddress.set(address, others + 1);
       socket.on('close', () => {
         const left = perAddress.get(address)! - 1;

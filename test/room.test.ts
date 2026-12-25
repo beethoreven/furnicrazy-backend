@@ -267,8 +267,8 @@ describe('coming back', () => {
     start();
     run(0.5);
     const { seat } = clients[1]!.last('welcome');
-    const answers = Array.from({ length: 10 }, () => room.join(new Client(), 'x', seat, time()));
-    expect(answers.slice(0, 8)).toEqual(Array(8).fill(clients[1]!.id));
+    const answers = Array.from({ length: 14 }, () => room.join(new Client(), 'x', seat, time()));
+    expect(answers.slice(0, 12)).toEqual(Array(12).fill(clients[1]!.id));
     expect(answers.at(-1)).toBe('busy');
   });
 

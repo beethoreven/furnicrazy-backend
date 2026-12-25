@@ -120,7 +120,7 @@ export class Room {
       awaySince: now,
       gone: false,
       chat: new Limiter(LIMITS.chatBurst, LIMITS.chatSecondsPerMessage),
-      returns: new Limiter(8, 10),
+      returns: new Limiter(12, 5),
     };
     if (!known) this.players.push(player);
     this.emptySince = null;
