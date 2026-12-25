@@ -1,6 +1,6 @@
 {
   "name": "furnicrazy-backend",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "description": "Game server of furnicrazy: rooms, matches, chat.",
   "private": true,
   "type": "module",
@@ -17,7 +17,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "furnicrazy-core": "https://github.com/beethoreven/furnicrazy-core/releases/download/v0.6.0/furnicrazy-core-0.6.0.tgz",
+    "furnicrazy-core": "https://github.com/beethoreven/furnicrazy-core/releases/download/v2.0.0/furnicrazy-core-2.0.0.tgz",
     "jose": "^6.3.1",
     "msgpackr": "^2.1.4",
     "ws": "^8.23.4"
