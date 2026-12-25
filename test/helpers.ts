@@ -1,6 +1,7 @@
 import { Filler, type Farewell, type ServerMessage, type SlimSnapshot, type Snapshot } from 'furnicrazy-core/protocol';
 import type { PublishedNumbers } from '../src/numbers.ts';
-import { Room, type Line } from '../src/room.ts';
+import type { Line } from '../src/line.ts';
+import { Room } from '../src/room.ts';
 import { takeTurns } from '../src/turns.ts';
 
 /** What a client has heard, with every snapshot filled up again. */

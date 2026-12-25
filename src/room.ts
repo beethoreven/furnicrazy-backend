@@ -1,20 +1,14 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { ContentError, TICKS_PER_SECOND, type SceneFile } from 'furnicrazy-core';
 import { allowedValue, classic, modeFor, OWN, readTuning, readyFurniture, usualSettings, type Tuning } from 'furnicrazy-core/content';
-import { checkedHouse } from './house.ts';
+import { checkedHouse, inShort } from './house.ts';
 import { LIMITS, type ClientMessage, type Farewell, type News, type ServerMessage } from 'furnicrazy-core/protocol';
 import { Limiter } from './limiter.ts';
+import type { Line } from './line.ts';
 import { Match, TICKS_PER_SNAPSHOT } from './match.ts';
 import { PublishedNumbers } from './numbers.ts';
 import { cleanText, uniqueName } from './text.ts';
 
-/** The way to one client. */
-export interface Line {
-  send(message: ServerMessage): void;
-  /** False while earlier messages are still on their way; snapshots are skipped meanwhile. */
-  isClear(): boolean;
-  close(why: Farewell): void;
-}
 interface Player {
   id: number;
   slot: number;
@@ -41,17 +35,29 @@ interface ComputerSeat {
 
 /** What the host may bring along as a file. */
 export type Brought = 'house' | 'numbers';
-const MOST_ISSUES = 8;
+/** Longest name of a file that was brought. */
+const TITLE_LENGTH = 40;
 /**
  * For how long a lost connection may come back, and other waits. The lobby waits longest: phones cut off pages in the
  * background, and somebody has to send the link around. Without anybody who goes on, the results give way to the lobby.
  */
-const SECONDS = { awayInLobby: 120, awayInMatch: 60, awayAtStart: 20, results: 60, afterLastHit: 3, betweenTurnNews: 1, betweenRoomNews: 10 };
+const SECONDS = { awayInLobby: 120, awayInMatch: 60, awayAtStart: 20, results: 60, afterLastHit: 3, betweenTurnNews: 1, betweenNews: 10 };
+/** After a pause no more than this is caught up with. */
+const MOST_BEHIND = 0.25;
+/**
+ * How long the processor may work on a match in a house that somebody has brought, in milliseconds: at once, and in every
+ * second. There are such houses that take many times as much work as those of the game. Their matches then go slower, and
+ * everybody else's do not notice. A full match in a large house of the game takes about 10 to 25.
+ */
+const WORK = { atOnce: 300, perSecond: 60 };
 
 function anyKind() {
   const kinds = readyFurniture();
   return kinds[randomInt(kinds.length)]!;
 }
+
+/** Whether somebody does something. A page that is merely open sends inputs as well, but they are empty. */
+export const isAction = (m: ClientMessage) => m.t !== 'in' || m.mx !== 0 || m.my !== 0 || m.press !== undefined || m.use === true;
 
 /** `patience`: for how many seconds a lost connection may come back. */
 const hasLeft = (p: Player, now: number, patience: number) => p.gone || (!p.line && now - p.awaySince > patience);
@@ -88,7 +94,16 @@ export class Room {
   /** Since when it has been waiting for its turn to play, or null if it does not want to. */
   waitsSince: number | null = null;
   private turnToldAt = 0;
-  private roomToldAt = 0;
+  /** When everybody was last told anything. */
+  private toldAt = 0;
+  /** How often everybody is told how the room is: every change at once, unless there are many in a short time. */
+  private readonly lists = new Limiter(20, 0.5);
+  /** Something has changed since everybody was told. */
+  private isOutdated = false;
+  /** What the match may still take of the processor, in milliseconds. */
+  private work = new Limiter(WORK.atOnce, 1 / WORK.perSecond);
+  /** Whether the match has had to go slower. */
+  private isSlow = false;
 
   constructor(code: string, published = new PublishedNumbers(''), move = () => code) {
     this.code = code;
@@ -136,9 +151,8 @@ export class Room {
     line.send({ t: 'welcome', room: this.code, seat: player.seat, you: player.id });
     if (this.match) line.send(this.startMessage());
     if (this.phase === 'results' && this.results) line.send(this.results);
-    // During a match nobody else is to notice that somebody was away.
-    if (this.phase === 'match') this.tellRoom([player]);
-    else this.tellRoom();
+    // Whoever comes is told in any case. During a match nobody else is to notice that somebody was away.
+    if (this.phase === 'match' || !this.tellRoom()) this.describeTo([player]);
     return player.id;
   }
 
@@ -159,7 +173,7 @@ export class Room {
     const player = this.players.find((p) => p.id === id);
     // A connection that was replaced may still have messages on the way.
     if (!player || player.line !== line) return;
-    if (message.t !== 'in' || message.mx !== 0 || message.my !== 0 || message.press || message.use) this.activeAt = this.clock || this.activeAt;
+    if (isAction(message)) this.activeAt = this.clock || this.activeAt;
     const isHost = this.host === player;
     switch (message.t) {
       case 'in':
@@ -170,17 +184,19 @@ export class Room {
       case 'pick':
         if (this.phase === 'match' || !readyFurniture().includes(message.kind)) return;
         player.kind = message.kind;
-        return this.tellRoom();
+        return this.describeTo([player]);
       case 'ready':
-        if (this.phase !== 'lobby') return;
+        if (this.phase !== 'lobby' || player.ready === message.on) return;
         player.ready = message.on;
-        return this.tellRoom();
+        this.tellRoom();
+        return;
       case 'setting': {
         const brought: Record<string, unknown> = { house: this.ownHouse, numbers: this.ownNumbers };
         const value = message.value === OWN && brought[message.id] ? OWN : allowedValue(message.id, message.value);
-        if (!isHost || this.phase !== 'lobby' || value === null) return;
+        if (!isHost || this.phase !== 'lobby' || value === null || value === this.settings[message.id]) return;
         this.settings[message.id] = value;
-        return this.tellRoom();
+        this.tellRoom();
+        return;
       }
       case 'slot':
         if (isHost && this.phase === 'lobby') this.setSlot(message.at, message.computer);
@@ -196,7 +212,8 @@ export class Room {
       case 'stay':
         if (!isHost || this.waitsSince === null) return;
         this.waitsSince = null;
-        return this.tellRoom();
+        this.tellRoom();
+        return;
       case 'lobby':
         if (isHost && this.phase === 'results') this.backToLobby();
         return;
@@ -245,11 +262,11 @@ export class Room {
     if (what === 'house') {
       const { house, issues } = checkedHouse(text);
       if (!house) return issues;
-      this.ownHouse = house;
+      this.ownHouse = { ...house, name: cleanText(house.name, TITLE_LENGTH) || house.id };
     } else {
       const { tuning, issues } = readTuning(text);
-      if (!tuning) return issues.slice(0, MOST_ISSUES);
-      this.ownNumbers = tuning;
+      if (!tuning) return inShort(issues);
+      this.ownNumbers = { ...tuning, name: cleanText(tuning.name, TITLE_LENGTH) || what };
     }
     this.settings[what] = OWN;
     this.tellRoom();
@@ -291,6 +308,10 @@ export class Room {
   get isPlaying() {
     return this.phase === 'match';
   }
+  /** Whether everybody only waits for each other here, and not for their turn to play. */
+  get isIdleLobby() {
+    return this.phase !== 'match' && this.waitsSince === null;
+  }
   /** Until the match is over at the latest, with the results. */
   get secondsLeft() {
     if (this.endsAt) return this.endsAt - this.clock;
@@ -321,11 +342,21 @@ export class Room {
   }
 
   private tell(message: ServerMessage) {
+    this.toldAt = this.clock;
     for (const p of this.players) p.line?.send(message);
   }
 
+  /**
+   * Tells everybody how the room is now. After many changes in a short time that has to wait a little, and is then told once
+   * for all of them; false in that case.
+   */
+  private tellRoom(): boolean {
+    this.isOutdated = !this.lists.take(this.clock * 1000);
+    if (!this.isOutdated) this.describeTo(this.players);
+    return !this.isOutdated;
+  }
   /** What is chosen is told only to the one who chose it. */
-  private tellRoom(to = this.players) {
+  private describeTo(to: Player[]) {
     const during = this.phase === 'match';
     const people = this.players.map((p) => ({
       id: p.id,
@@ -341,7 +372,7 @@ export class Room {
     const { phase, settings } = this;
     const brought = { ownHouse: this.ownHouse?.name ?? null, ownNumbers: this.ownNumbers?.name ?? null };
     const waiting = this.waitsSince !== null;
-    if (to === this.players) this.roomToldAt = this.clock;
+    if (to === this.players) this.toldAt = this.clock;
     for (const p of to) p.line?.send({ t: 'room', phase, players, settings, pick: p.kind, ...brought, waiting });
   }
 
@@ -387,6 +418,8 @@ export class Room {
     this.phase = 'match';
     this.endsAt = 0;
     this.behind = 0;
+    this.work = new Limiter(WORK.atOnce, 1 / WORK.perSecond);
+    this.isSlow = false;
     this.tell(this.startMessage());
     this.tellRoom();
     return true;
@@ -413,14 +446,21 @@ export class Room {
 
   /** Called often; catches up with the time that has passed. `now` is in seconds. */
   run(now: number) {
-    const passed = Math.min(0.25, now - (this.clock || now));
+    const passed = Math.min(MOST_BEHIND, now - (this.clock || now));
     this.clock = now;
+    if (this.isOutdated) this.tellRoom();
     this.emptySince = this.players.some((p) => p.line && !p.gone) ? null : (this.emptySince ?? now);
     if (this.phase === 'match') {
-      this.behind += passed;
-      while (this.behind >= 1 / TICKS_PER_SECOND && this.phase === 'match') {
+      this.behind = Math.min(MOST_BEHIND, this.behind + passed);
+      // Houses of the game never take too much, so nothing has to be measured there.
+      const isOwn = this.match!.scene === this.ownHouse;
+      while (this.behind >= 1 / TICKS_PER_SECOND && this.phase === 'match' && !(isOwn && this.isOverworked(now))) {
         this.behind -= 1 / TICKS_PER_SECOND;
+        const before = isOwn ? process.threadCpuUsage() : null;
         this.tick(now);
+        if (!before) continue;
+        const { user, system } = process.threadCpuUsage(before);
+        this.work.charge((user + system) / 1000, now * 1000);
       }
     } else {
       // However long a room waits, it starts with the newest numbers.
@@ -431,9 +471,17 @@ export class Room {
       const isShorter = staying.length < this.players.length;
       this.players = staying;
       if (this.phase === 'results' && (staying.length === 0 || now - this.resultsSince > SECONDS.results)) this.backToLobby();
-      // Said again now and then, so that a page notices when nothing reaches it any more.
-      else if (isShorter || now - this.roomToldAt > SECONDS.betweenRoomNews) this.tellRoom();
+      else if (isShorter) this.tellRoom();
+      // A page has to notice when nothing reaches it any more.
+      else if (now - this.toldAt > SECONDS.betweenNews) this.tell({ t: 'here' });
     }
+  }
+
+  /** Whether the match has had more than its share of the processor for now. Everybody in it is told the first time. */
+  private isOverworked(now: number): boolean {
+    if (this.work.left(now * 1000) > 0) return false;
+    if (!this.isSlow) this.tell({ t: 'news', news: { id: 'too_slow' } });
+    return (this.isSlow = true);
   }
 
   private tick(now: number) {

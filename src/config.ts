@@ -18,10 +18,10 @@ export const config = {
   /** From one address, which a whole family may share. */
   maxPerAddress: count(process.env.MAX_PER_ADDRESS, 20),
   /**
-   * What may be sent in a day before no more matches begin, in megabytes. The month has a limit too, and once that is reached
-   * everything else on the same account stands still as well.
+   * What may be sent in a day before no more matches begin, in megabytes; a little later everybody has to leave until the next
+   * day. The month has a limit too, and once that is reached everything else on the same account stands still as well.
    */
-  maxDailyMegabytes: count(process.env.MAX_DAILY_MEGABYTES, 1000),
+  maxDailyMegabytes: count(process.env.MAX_DAILY_MEGABYTES, 300),
   /** Where newer published numbers can be read; without it those that came with the program are used. */
   numbersAddress: process.env.NUMBERS_URL ?? '',
   /** Who may use the back office. Without all three, nobody. */

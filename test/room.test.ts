@@ -24,6 +24,23 @@ describe('lobby', () => {
     expect(JSON.stringify(clients[1]!.last('room').players)).not.toContain('fridge');
   });
 
+  it('tells everybody of many changes at once, and in the end of the last one', () => {
+    const { room, clients, run } = setUp();
+    const [host, guest] = clients as [Client, Client];
+    run(15);
+    const before = host.all('room').length;
+    const told = () => [host.all('room').length - before, host.last('room').players[1]!.ready];
+    for (let i = 0; i < 101; i++) room.receive(guest.id, guest, { t: 'ready', on: i % 2 === 0 });
+    expect(told()).toEqual([20, false]);
+    run(0.6);
+    expect(told()).toEqual([21, true]);
+    // Nothing is told again that has not changed.
+    room.receive(guest.id, guest, { t: 'ready', on: true });
+    run(25);
+    expect(told()).toEqual([21, true]);
+    expect(host.got.at(-1)).toEqual({ t: 'here' });
+  });
+
   it('refuses what is not furniture for players', () => {
     const { room, clients } = setUp();
     room.receive(clients[0]!.id, clients[0]!, { t: 'pick', kind: 'sofa' });
@@ -226,6 +243,33 @@ describe('beginning', () => {
     expect(room.join(late, 'x', third.last('welcome').seat, time())).toBe('started');
     run(0.2);
     expect(back.last('snap').me).not.toBeNull();
+  });
+});
+
+describe('a match that takes a lot of work', () => {
+  /** Plays for ten seconds as if every tick took the processor 30 milliseconds. */
+  const played = (isOwn: boolean) => {
+    const { room, clients, run, start } = setUp();
+    if (isOwn) expect(room.bring('house', clients[0]!.last('welcome').seat, JSON.stringify(houses[0]!.scene))).toEqual([]);
+    const processor = vi.spyOn(process, 'threadCpuUsage').mockImplementation((before) => ({ user: before ? 30_000 : 0, system: 0 }));
+    start();
+    run(10);
+    processor.mockRestore();
+    return { ticks: clients[1]!.last('snap').tick, news: clients[1]!.all('news').map((m) => m.news) };
+  };
+
+  it('goes slower in a house that somebody has brought, which everybody there is told once', () => {
+    const { ticks, news } = played(true);
+    // 300 milliseconds at once, and 60 in every second.
+    expect(ticks).toBeGreaterThan(26);
+    expect(ticks).toBeLessThan(34);
+    expect(news).toEqual([{ id: 'too_slow' }]);
+  });
+
+  it('does not go slower in a house of the game', () => {
+    const { ticks, news } = played(false);
+    expect(ticks).toBeGreaterThan(295);
+    expect(news).toEqual([]);
   });
 });
 

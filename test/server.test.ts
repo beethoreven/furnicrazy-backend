@@ -6,7 +6,9 @@ import { practiceHouse } from 'furnicrazy-core/content';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { Accounts } from '../src/accounts.ts';
-import { startServer } from '../src/server.ts';
+import type { Config } from '../src/config.ts';
+import { startServer, WAITS } from '../src/server.ts';
+import { Sources } from '../src/sources.ts';
 
 const packr = new Packr({ useRecords: false });
 const page = 'http://localhost:5173';
@@ -15,24 +17,33 @@ const passFor = (email: string) => `Bearer ${new Accounts(accounts).issue({ sub:
 let server: ReturnType<typeof startServer>;
 let address = '';
 
+async function begin(more: Partial<Config> = {}, waits = WAITS) {
+  const usual = { port: 0, origins: [page], maxMatches: 8, maxConnections: 20, maxPerAddress: 4, maxDailyMegabytes: 1000, numbersAddress: '', accounts };
+  const begun = startServer({ ...usual, ...more }, undefined, waits);
+  await new Promise((done) => begun.http.once('listening', done));
+  return { ...begun, address: `127.0.0.1:${(begun.http.address() as AddressInfo).port}` };
+}
+/** Does something with another server than the one that all the other tests share. */
+async function withServer(more: Partial<Config>, test: (small: Awaited<ReturnType<typeof begin>>) => Promise<void>, waits = WAITS) {
+  const usual = address;
+  const small = await begin(more, waits);
+  address = small.address;
+  try {
+    await test(small);
+  } finally {
+    address = usual;
+    await small.stop();
+  }
+}
 beforeAll(async () => {
-  server = startServer({
-    port: 0,
-    origins: [page],
-    maxMatches: 8,
-    maxConnections: 20,
-    maxPerAddress: 4,
-    maxDailyMegabytes: 1000,
-    numbersAddress: '',
-    accounts,
-  });
-  await new Promise((done) => server.http.once('listening', done));
-  address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
+  const begun = await begin();
+  [server, address] = [begun, begun.address];
 });
 afterAll(() => server.stop());
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-function connect(origin = page, headers: Record<string, string> = {}) {
-  const socket = new WebSocket(`ws://${address}/ws`, { origin, headers });
+function connect(origin = page, headers: Record<string, string> = {}, more: { autoPong?: boolean } = {}) {
+  const socket = new WebSocket(`ws://${address}/ws`, { origin, headers, ...more });
   const got: ServerMessage[] = [];
   socket.on('message', (data) => got.push(packr.unpack(data as Buffer)));
   const until = async <T extends ServerMessage['t']>(t: T, seconds = 3) => {
@@ -47,10 +58,11 @@ function connect(origin = page, headers: Record<string, string> = {}) {
     socket.on('open', () => done(true));
     socket.on('error', () => done(false));
   });
+  const gone = new Promise<number>((done) => socket.once('close', done));
   const send = (message: ClientMessage) => socket.send(packr.pack(message));
   const hello = (more: Partial<Extract<ClientMessage, { t: 'hello' }>> = {}) =>
     send({ t: 'hello', protocol: PROTOCOL, core: CORE_VERSION, name: '甲', ...more });
-  return { socket, got, until, opened, send, hello };
+  return { socket, got, until, opened, gone, send, hello };
 }
 
 describe('server', () => {
@@ -76,11 +88,11 @@ describe('server', () => {
     b.hello({ room, name: '乙' });
     await b.until('welcome');
     b.send({ t: 'ready', on: true });
-    await new Promise((r) => setTimeout(r, 50));
+    await pause(50);
     a.send({ t: 'start' });
     await Promise.all([a.until('start'), b.until('start')]);
     const before = (await a.until('snap')).tick;
-    await new Promise((r) => setTimeout(r, 1000));
+    await pause(1000);
     const ticks = (await a.until('snap')).tick - before;
     expect(ticks).toBeGreaterThan(24);
     expect(ticks).toBeLessThan(36);
@@ -95,14 +107,18 @@ describe('server', () => {
     const { room, seat } = await host.until('welcome');
     const bring = async (body: string, as = seat, origin = page) => {
       const response = await fetch(`http://${address}/rooms/${room}/house`, { method: 'POST', body, headers: { 'x-seat': as, origin } });
-      return [response.status, ((await response.json()) as { issues?: string[] }).issues];
+      return [response.status, ((await response.json()) as { issues?: string[] }).issues] as const;
     };
-    const mine = JSON.stringify({ ...practiceHouse.scene, name: '我家' });
-    expect(await bring(mine, 'someone else')).toEqual([403, []]);
+    const mine = JSON.stringify({ ...practiceHouse.scene, name: ' 我\u202e家\u0007 ' });
+    // As if there were no such room.
+    expect(await bring(mine, 'someone else')).toEqual([404, []]);
     expect((await bring(mine, seat, 'https://elsewhere.example'))[0]).toBe(404);
     expect(await bring('{')).toEqual([422, ['the file is not valid JSON']]);
+    const { walls } = practiceHouse.scene;
+    const [status, issues] = await bring(JSON.stringify({ ...practiceHouse.scene, walls: walls.map((w, i) => ({ ...w, id: `${i}${'long'.repeat(300)}` })) }));
+    expect([status, issues!.length <= 9, issues!.every((issue) => issue.length <= 200)]).toEqual([422, true, true]);
     expect((await bring(mine))[0]).toBe(200);
-    await new Promise((r) => setTimeout(r, 50));
+    await pause(50);
     const last = host.got.findLast((m) => m.t === 'room')!;
     expect(last).toMatchObject({ ownHouse: '我家', settings: { house: 'own' } });
     host.socket.close();
@@ -123,11 +139,11 @@ describe('server', () => {
     };
     for (const pass of ['', 'Bearer abc', passFor('stranger@example.com')]) expect(await bring({ vacuum: { speed: 4 } }, seat, pass)).toEqual([401, []]);
     // However often somebody else tries, it does not use up what the host may bring.
-    for (let i = 0; i < 20; i++) expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([403, []]);
+    for (let i = 0; i < 20; i++) expect(await bring({ vacuum: { speed: 4 } }, other.seat)).toEqual([404, []]);
     expect(await bring({ vacuum: { speed: 400 } })).toEqual([422, ['vacuum.speed: must be from 0.5 to 6']]);
     expect(await bring({ vacuum: { speed: 4 } })).toEqual([200, []]);
     guest.send({ t: 'ready', on: true });
-    await new Promise((r) => setTimeout(r, 50));
+    await pause(50);
     expect(guest.got.findLast((m) => m.t === 'room')).toMatchObject({ ownNumbers: '快一點', settings: { numbers: 'own' } });
     host.send({ t: 'start' });
     expect((await host.until('start')).numbers).toEqual({ vacuum: { speed: 4 } });
@@ -136,34 +152,23 @@ describe('server', () => {
     guest.socket.close();
   });
 
+  /** Two who are in a room together, and have asked to play. */
+  const pair = async () => {
+    const [a, b] = [connect(), connect()];
+    await a.opened;
+    a.hello();
+    const { room } = await a.until('welcome');
+    await b.opened;
+    b.hello({ room, name: '乙' });
+    await b.until('welcome');
+    b.send({ t: 'ready', on: true });
+    await pause(50);
+    a.send({ t: 'start' });
+    return [a, b] as const;
+  };
+
   it('opens any number of rooms, and lets matches take turns', async () => {
-    const small = startServer({
-      port: 0,
-      origins: [page],
-      maxMatches: 1,
-      maxConnections: 6,
-      maxPerAddress: 6,
-      maxDailyMegabytes: 1000,
-      numbersAddress: '',
-      accounts,
-    });
-    await new Promise((done) => small.http.once('listening', done));
-    const usual = address;
-    address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
-    const pair = async () => {
-      const [a, b] = [connect(), connect()];
-      await a.opened;
-      a.hello();
-      const { room } = await a.until('welcome');
-      await b.opened;
-      b.hello({ room, name: '乙' });
-      await b.until('welcome');
-      b.send({ t: 'ready', on: true });
-      await new Promise((r) => setTimeout(r, 50));
-      a.send({ t: 'start' });
-      return [a, b] as const;
-    };
-    try {
+    await withServer({ maxMatches: 1, maxConnections: 6, maxPerAddress: 6 }, async (small) => {
       // Whoever opens rooms and leaves them again does not use them up.
       for (let i = 0; i < 12; i++) {
         const passing = connect();
@@ -172,7 +177,7 @@ describe('server', () => {
         await passing.until('welcome');
         passing.send({ t: 'leave' });
         passing.socket.close();
-        await new Promise((done) => passing.socket.once('close', done));
+        await passing.gone;
       }
       const first = await pair();
       await first[0].until('start');
@@ -186,52 +191,137 @@ describe('server', () => {
       await Promise.all(extra.map((c) => c.opened));
       expect((await extra[2]!.until('bye')).why).toBe('busy');
       for (const c of [...first, ...second, ...extra]) c.socket.close();
-    } finally {
-      address = usual;
-      await small.stop();
-    }
+    });
   }, 15_000);
 
-  it('goes on when somebody who is turned away sends nonsense, and when a room breaks', async () => {
-    const small = startServer({
-      port: 0,
-      origins: [page],
-      maxMatches: 1,
-      maxConnections: 1,
-      maxPerAddress: 1,
-      maxDailyMegabytes: 1000,
-      numbersAddress: '',
-      accounts,
-    });
-    await new Promise((done) => small.http.once('listening', done));
-    const usual = address;
-    address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
+  it('goes on when somebody who is turned away sends nonsense, and when a message or a room breaks something', async () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
-    try {
-      const first = connect();
-      await first.opened;
-      first.hello();
-      const { room } = await first.until('welcome');
-      const second = connect();
-      await second.opened;
-      const gone = new Promise((done) => second.socket.once('close', done));
+    await withServer({ maxMatches: 1, maxConnections: 2, maxPerAddress: 1 }, async (small) => {
+      const [first, other] = [connect(), connect()];
+      await Promise.all([first.opened, other.opened]);
+      for (const c of [first, other]) c.hello();
+      const [mine, theirs] = [await first.until('welcome'), await other.until('welcome')];
+      const extra = connect();
+      await extra.opened;
       // A frame that no client may send: it is not masked.
-      (second.socket as unknown as { _socket: { write(data: Buffer): void } })._socket.write(Buffer.from([0x82, 0x01, 0x00]));
-      await gone;
-      expect((await fetch(`http://${address}/health`)).status).toBe(200);
-      small.rooms.get(room)!.run = () => {
+      (extra.socket as unknown as { _socket: { write(data: Buffer): void } })._socket.write(Buffer.from([0x82, 0x01, 0x00]));
+      await extra.gone;
+      const broken = () => {
         throw new Error('broken on purpose');
       };
+      small.rooms.get(theirs.room)!.receive = broken;
+      other.send({ t: 'ready', on: true });
+      await other.gone;
+      first.send({ t: 'slot', at: 3, computer: true });
+      await pause(50);
+      expect(first.got.findLast((m) => m.t === 'room')!.players).toHaveLength(2);
+      small.rooms.get(mine.room)!.run = broken;
       expect((await first.until('bye')).why).toBe('unknown_room');
-      expect(small.rooms.size).toBe(0);
-      expect(quiet).toHaveBeenCalled();
+      expect(small.rooms.has(mine.room)).toBe(false);
+      expect(quiet).toHaveBeenCalledTimes(2);
       expect((await fetch(`http://${address}/health`)).status).toBe(200);
-      first.socket.close();
+    }).finally(() => quiet.mockRestore());
+  });
+
+  it('sends everybody home once the traffic of the day is used up, and says why to whoever comes', async () => {
+    await withServer({ maxDailyMegabytes: 0.003 }, async () => {
+      const guest = connect();
+      await guest.opened;
+      guest.hello();
+      await guest.until('welcome');
+      // Whatever leaves counts, also what is answered to somebody who asks for something that is not there.
+      for (let i = 0; i < 20; i++) await (await fetch(`http://${address}/nothing`)).text();
+      expect((await guest.until('bye')).why).toBe('used_up');
+      const answer = await fetch(`http://${address}/version`, { headers: { origin: page } });
+      expect(await answer.json()).toEqual({ core: CORE_VERSION, protocol: PROTOCOL, closed: 'used_up' });
+      expect(await connect().opened).toBe(false);
+      expect(await (await fetch(`http://${address}/health`)).json()).toEqual({ status: 'ok' });
+    });
+  });
+
+  it('gives nothing but a number to whoever has asked too often', async () => {
+    const often = vi.spyOn(Sources.prototype, 'mayAsk').mockReturnValue(false);
+    try {
+      const answer = await fetch(`http://${address}/version`, { headers: { origin: page } });
+      expect([answer.status, await answer.text(), answer.headers.get('access-control-allow-origin')]).toEqual([429, '', page]);
+      expect(await connect().opened).toBe(false);
     } finally {
-      quiet.mockRestore();
-      address = usual;
-      await small.stop();
+      often.mockRestore();
     }
+  });
+
+  it('lets go of whoever does not answer any more, however much they say', async () => {
+    await withServer({}, async () => {
+      const [silent, well] = [connect(page, {}, { autoPong: false }), connect()];
+      await Promise.all([silent.opened, well.opened]);
+      for (const c of [silent, well]) c.hello();
+      await well.until('welcome');
+      const talk = setInterval(() => silent.send({ t: 'ready', on: true }), 50);
+      await silent.gone;
+      clearInterval(talk);
+      expect(well.socket.readyState).toBe(WebSocket.OPEN);
+      well.socket.close();
+    }, { ...WAITS, heartbeat: 0.6 }); // prettier-ignore
+  });
+
+  it('keeps no place for whoever is turned away, even if they hold on to the connection', async () => {
+    await withServer({ maxConnections: 1 }, async (small) => {
+      const first = connect();
+      await first.opened;
+      const stubborn = [connect(), connect(), connect()];
+      await Promise.all(stubborn.map((c) => c.opened));
+      // Reads nothing any more, so it does not let go by itself either.
+      for (const c of stubborn) c.socket.pause();
+      first.socket.close();
+      await first.gone;
+      await pause(50);
+      const next = connect();
+      await next.opened;
+      next.hello();
+      await next.until('welcome');
+      await pause(500);
+      expect(await new Promise((done) => small.http.getConnections((_, count) => done(count)))).toBe(1);
+      for (const c of [...stubborn, next]) c.socket.terminate();
+    }, { ...WAITS, farewell: 0.3 }); // prettier-ignore
+  });
+
+  it('asks whoever has done nothing in a lobby for long to make room, but nobody who plays', async () => {
+    await withServer({ maxConnections: 3 }, async () => {
+      const players = await pair();
+      await players[1].until('start');
+      const idle = connect();
+      await idle.opened;
+      idle.hello();
+      await idle.until('welcome');
+      await pause(1100);
+      const [next, late] = [connect(), connect()];
+      await next.opened;
+      next.hello();
+      await next.until('welcome');
+      expect((await idle.until('bye')).why).toBe('idle');
+      expect((await late.until('bye')).why).toBe('busy');
+      for (const c of players) expect(c.got.some((m) => m.t === 'bye')).toBe(false);
+      for (const c of [...players, next]) c.socket.close();
+    }, { ...WAITS, idle: 1 }); // prettier-ignore
+  });
+
+  it('listens only to so much in a lobby', async () => {
+    const [host, guest] = [connect(), connect()];
+    await Promise.all([host.opened, guest.opened]);
+    host.hello();
+    const { room } = await host.until('welcome');
+    guest.hello({ room, name: '乙' });
+    await guest.until('welcome');
+    const before = host.got.length;
+    for (let i = 0; i < 59; i++) guest.send({ t: 'ready', on: i % 2 === 0 });
+    await pause(200);
+    expect(host.got.length - before).toBeGreaterThan(10);
+    expect(host.got.length - before).toBeLessThan(25);
+    // Leaving is always heard.
+    guest.send({ t: 'leave' });
+    await pause(700);
+    expect(host.got.findLast((m) => m.t === 'room')!.players).toHaveLength(1);
+    for (const c of [host, guest]) c.socket.close();
   });
 
   it('lets the host ask somebody to leave, who finds the room no more, while everybody else stays', async () => {
@@ -246,14 +336,14 @@ describe('server', () => {
     // Only the host may, and not themselves.
     friend.send({ t: 'remove', player: stranger.you });
     host.send({ t: 'remove', player: (await host.until('welcome')).you });
-    await new Promise((r) => setTimeout(r, 60));
+    await pause(60);
     expect(guest.got.some((m) => m.t === 'bye')).toBe(false);
     // Whoever is away meanwhile still gets back.
     friend.socket.close();
-    await new Promise((r) => setTimeout(r, 60));
+    await pause(60);
     host.send({ t: 'remove', player: stranger.you });
     expect((await guest.until('bye')).why).toBe('removed');
-    await new Promise((r) => setTimeout(r, 60));
+    await pause(60);
     const moved = await host.until('welcome');
     expect(moved.room).not.toBe(room);
     expect(moved.seat).toBe(seat);
@@ -286,7 +376,7 @@ describe('server', () => {
     await other.until('welcome');
     // Whoever goes makes room.
     four[0]!.socket.close();
-    await new Promise((r) => setTimeout(r, 100));
+    await pause(100);
     const again = from('2001:db8:1:2::5');
     await again.opened;
     again.hello();

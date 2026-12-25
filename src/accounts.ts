@@ -53,7 +53,7 @@ export class Accounts {
   async verify(idToken: string): Promise<Account | null> {
     if (!this.isSetUp) return null;
     try {
-      const { payload } = await jwtVerify(idToken, this.googleKeys, { issuer: GOOGLE, audience: this.config.googleClientId });
+      const { payload } = await jwtVerify(idToken, this.googleKeys, { issuer: GOOGLE, audience: this.config.googleClientId, algorithms: ['RS256'] });
       const { sub, email, email_verified: isConfirmed } = payload;
       if (sub && typeof email === 'string' && isConfirmed === true) return { sub, email };
       console.warn('sign-in refused: the address is not confirmed');
