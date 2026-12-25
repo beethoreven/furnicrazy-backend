@@ -42,25 +42,16 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       response.writeHead(status, {
         'content-type': 'application/json',
         'cache-control': 'no-store',
-        'access-control-allow-origin': request.url === '/health' ? '*' : allowed ? origin : 'null',
+        'access-control-allow-origin': allowed ? origin : 'null',
         'access-control-allow-headers': 'authorization, content-type, x-seat',
         vary: 'origin',
       });
       response.end(JSON.stringify(body));
     };
-    // Asked every few seconds, all day long, by anybody: it does nothing, and says nothing about whether somebody plays.
-    if (request.method === 'GET' && request.url === '/health') {
-      return answer(200, {
-        ok: true,
-        protocol: PROTOCOL,
-        core: CORE_VERSION,
-        // By the mark, whoever publishes numbers sees when they have arrived here.
-        numbers: published.mark,
-        // Whether the settings are there: where newer numbers are read, and who may sign in.
-        followsNumbers: config.numbersAddress !== '',
-        signIn: accounts.isSetUp,
-      });
-    }
+    // Asked every few seconds, all day long, by anybody: it only says that the server is well.
+    if (request.method === 'GET' && request.url === '/health') return answer(200, { status: 'ok' });
+    // For the page, which may be newer than the server for a few minutes.
+    if (request.method === 'GET' && request.url === '/version') return allowed ? answer(200, { core: CORE_VERSION, protocol: PROTOCOL }) : answer(404, {});
     // For whoever has just published numbers and wants to know when they have arrived.
     if (request.method === 'GET' && request.url === '/numbers') {
       if (!allowed) return answer(404, {});
@@ -115,17 +106,25 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       config.origins.includes(origin ?? '') && sockets.clients.size < config.maxConnections + SPARE_CONNECTIONS,
   });
 
+  const freshCode = () => {
+    let code: string;
+    do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
+    while (rooms.has(code));
+    return code;
+  };
   const newRoom = () => {
     // Nobody is in more than one room, so there are always empty ones among so many.
     if (rooms.size >= config.maxConnections * 2) {
       const empty = [...rooms.values()].filter((r) => r.emptySince !== null).toSorted((a, b) => a.emptySince! - b.emptySince!);
       rooms.delete(empty[0]?.code ?? '');
     }
-    let code: string;
-    do code = Array.from({ length: 5 }, () => CODE_LETTERS[randomInt(CODE_LETTERS.length)]).join('');
-    while (rooms.has(code));
-    const room = new Room(code, published);
-    rooms.set(code, room);
+    const room: Room = new Room(freshCode(), published, () => {
+      const code = freshCode();
+      rooms.delete(room.code);
+      rooms.set(code, room);
+      return code;
+    });
+    rooms.set(room.code, room);
     return room;
   };
 
@@ -173,7 +172,9 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       if (place) return place.room.receive(place.id, line, message);
       if (message.t !== 'hello') return line.close('bad');
       if (message.protocol !== PROTOCOL || message.core !== CORE_VERSION) return line.close('version');
-      const room = message.room ? rooms.get(message.room) : newRoom();
+      // Whoever was away while the room got another code is known by the seat.
+      const { seat } = message;
+      const room = message.room ? (rooms.get(message.room) ?? [...rooms.values()].find((r) => seat && r.holds(seat))) : newRoom();
       if (!room) return line.close('unknown_room');
       const result = room.join(line, message.name, message.seat, seconds());
       if (typeof result === 'string') return line.close(result);

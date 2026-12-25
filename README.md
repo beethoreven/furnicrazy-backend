@@ -15,7 +15,7 @@
 
 | 檔案 | 內容 |
 |---|---|
-| `src/server.ts` | 連線、房間代碼、流量限制；`/health` 回報版本、目前用的是哪一份數值、登入設定好了沒有 |
+| `src/server.ts` | 連線、房間代碼、流量限制；`/health` 只回報伺服器正常，`/version` 給網頁比對版本，`/numbers` 回報目前用的是哪一份數值 |
 | `src/accounts.ts` | 檢查 Google 的登入、簽發和檢查通行證 |
 | `src/turns.ts` | 對戰太多時，房間怎麼輪流 |
 | `src/room.ts` | 等待室、開始與結束、聊天 |
@@ -72,7 +72,7 @@ The server decides everything. Players only send what they want to do; the serve
 
 | File | Contents |
 |---|---|
-| `src/server.ts` | Connections, room codes, rate limits; `/health` tells the version, which numbers are in use, and whether the sign-in is set up |
+| `src/server.ts` | Connections, room codes, rate limits; `/health` only says that the server is well, `/version` lets the page compare versions, and `/numbers` tells which numbers are in use |
 | `src/accounts.ts` | Checking sign-ins with Google, giving and checking passes |
 | `src/turns.ts` | How rooms take turns when there are too many matches |
 | `src/room.ts` | Lobby, start and end, chat |

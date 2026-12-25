@@ -56,7 +56,8 @@ function anyKind() {
 const hasLeft = (p: Player, now: number, patience: number) => p.gone || (!p.line && now - p.awaySince > patience);
 
 export class Room {
-  readonly code: string;
+  /** Where the room can be found. */
+  code: string;
   private phase: 'lobby' | 'match' | 'results' = 'lobby';
   private players: Player[] = [];
   private computers: ComputerSeat[] = [];
@@ -67,6 +68,8 @@ export class Room {
   private ownHouse: SceneFile | null = null;
   private ownNumbers: Tuning | null = null;
   private readonly published: PublishedNumbers;
+  /** Finds another code for the room, under which it can be found from then on. */
+  private readonly move: () => string;
   private endsAt = 0;
   private clock = 0;
   private behind = 0;
@@ -86,10 +89,14 @@ export class Room {
   private turnToldAt = 0;
   private roomToldAt = 0;
 
-  constructor(code: string, published = new PublishedNumbers('')) {
+  constructor(code: string, published = new PublishedNumbers(''), move = () => code) {
     this.code = code;
     this.published = published;
+    this.move = move;
   }
+
+  /** Whether somebody of this room has that seat, who may know it by an earlier code. */
+  holds = (seat: string) => this.players.some((p) => p.seat === seat && !p.gone);
 
   /** Gives the client a place, or a reason why not. */
   join(line: Line, name: string, seat: string | undefined, now: number): number | Farewell {
@@ -177,6 +184,9 @@ export class Room {
       case 'slot':
         if (isHost && this.phase === 'lobby') this.setSlot(message.at, message.computer);
         return;
+      case 'remove':
+        if (isHost && this.phase === 'lobby' && message.player !== id) this.remove(message.player);
+        return;
       case 'start':
         if (!isHost || !this.canStart || this.waitsSince !== null) return;
         this.waitsSince = this.clock;
@@ -196,6 +206,24 @@ export class Room {
       case 'hello':
         return;
     }
+  }
+
+  /**
+   * The host does not want somebody here. As they still have the link, the room gets another code; everybody else is told
+   * and stays. Whoever has been invited but is not here yet needs the new link.
+   */
+  private remove(id: number) {
+    const player = this.players.find((p) => p.id === id && !p.gone);
+    if (!player) return;
+    const { line } = player;
+    player.gone = true;
+    player.line = null;
+    this.players = this.players.filter((p) => p !== player);
+    line?.close('removed');
+    this.code = this.move();
+    for (const p of this.players) p.line?.send({ t: 'welcome', room: this.code, seat: p.seat, you: p.id });
+    this.tell({ t: 'chat', from: '', text: `房主請${player.name}離開了。房間代碼換成 ${this.code}，還沒進來的人要用新的連結。`, dead: false });
+    this.tellRoom();
   }
 
   /** Whether this is the host, in the lobby. */

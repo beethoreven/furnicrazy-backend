@@ -142,8 +142,8 @@ describe('the server', () => {
   it('lets nobody in as long as it is not set up, and says so', async () => {
     const bare = await start(new Accounts({ ...config, sessionSecret: '' }, keys));
     expect((await bare.logIn(await states()))[0]).toBe(503);
-    expect((await bare.ask('/health'))[1]).toMatchObject({ signIn: false, followsNumbers: false });
-    expect((await mine.ask('/health'))[1]).toMatchObject({ signIn: true });
+    expect((await bare.ask('/auth/status'))[0]).toBe(503);
+    expect((await mine.ask('/auth/status'))[0]).toBe(401);
     await bare.server.stop();
   });
 });

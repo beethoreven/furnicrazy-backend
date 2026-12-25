@@ -54,15 +54,16 @@ function connect(origin = page, headers: Record<string, string> = {}) {
 }
 
 describe('server', () => {
-  it('answers that it is awake, and which numbers it uses', async () => {
+  it('only says that it is well, and tells the page which rules and numbers it uses', async () => {
     const response = await fetch(`http://${address}/health`);
-    const said = (await response.json()) as object;
-    expect(said).toMatchObject({ ok: true, core: CORE_VERSION, numbers: fingerprint(PUBLISHED) });
-    // Nothing from which anybody could tell when somebody plays.
-    expect(Object.keys(said).toSorted()).toEqual(['core', 'followsNumbers', 'numbers', 'ok', 'protocol', 'signIn']);
-    const numbers = await fetch(`http://${address}/numbers`, { headers: { origin: page } });
-    expect(await numbers.json()).toEqual({ numbers: fingerprint(PUBLISHED) });
-    expect((await fetch(`http://${address}/numbers`)).status).toBe(404);
+    expect(await response.json()).toEqual({ status: 'ok' });
+    const ask = async (path: string, headers: Record<string, string> = { origin: page }) => {
+      const answer = await fetch(`http://${address}${path}`, { headers });
+      return [answer.status, await answer.json()];
+    };
+    expect(await ask('/version')).toEqual([200, { core: CORE_VERSION, protocol: PROTOCOL }]);
+    expect(await ask('/numbers')).toEqual([200, { numbers: fingerprint(PUBLISHED) }]);
+    for (const path of ['/version', '/numbers']) expect(await ask(path, {})).toEqual([404, {}]);
   });
 
   it('plays a match between two real connections', async () => {
@@ -231,6 +232,46 @@ describe('server', () => {
       address = usual;
       await small.stop();
     }
+  });
+
+  it('lets the host ask somebody to leave, who finds the room no more, while everybody else stays', async () => {
+    const [host, guest, friend] = [connect(), connect(), connect()];
+    await Promise.all([host, guest, friend].map((c) => c.opened));
+    host.hello();
+    const { room, seat } = await host.until('welcome');
+    guest.hello({ room, name: '陌生人' });
+    const stranger = await guest.until('welcome');
+    friend.hello({ room, name: '朋友' });
+    const theirs = await friend.until('welcome');
+    // Only the host may, and not themselves.
+    friend.send({ t: 'remove', player: stranger.you });
+    host.send({ t: 'remove', player: (await host.until('welcome')).you });
+    await new Promise((r) => setTimeout(r, 60));
+    expect(guest.got.some((m) => m.t === 'bye')).toBe(false);
+    // Whoever is away meanwhile still gets back.
+    friend.socket.close();
+    await new Promise((r) => setTimeout(r, 60));
+    host.send({ t: 'remove', player: stranger.you });
+    expect((await guest.until('bye')).why).toBe('removed');
+    await new Promise((r) => setTimeout(r, 60));
+    const moved = await host.until('welcome');
+    expect(moved.room).not.toBe(room);
+    expect(moved.seat).toBe(seat);
+    expect(host.got.findLast((m) => m.t === 'chat')).toMatchObject({ from: '', text: expect.stringContaining(moved.room) });
+    for (const [again, why] of [
+      [{ room, name: '陌生人' }, 'unknown_room'],
+      [{ room, name: '陌生人', seat: stranger.seat }, 'unknown_room'],
+    ] as const) {
+      const back = connect();
+      await back.opened;
+      back.hello(again);
+      expect((await back.until('bye')).why).toBe(why);
+    }
+    const back = connect();
+    await back.opened;
+    back.hello({ room, seat: theirs.seat });
+    expect(await back.until('welcome')).toMatchObject({ room: moved.room, you: theirs.you });
+    for (const c of [host, guest, back]) c.socket.close();
   });
 
   it('lets one address have only so many connections, if it is told where they come from', async () => {
