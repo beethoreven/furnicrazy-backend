@@ -1,3 +1,4 @@
+import { randomBytes, randomInt } from 'node:crypto';
 import {
   Computer,
   createMatch,
@@ -13,12 +14,13 @@ import {
   type Body,
   type Debris,
   type Intent,
+  type RandomState,
   type Rules,
   type World,
   type SceneFile,
 } from 'furnicrazy-core';
 import { houseFor, makeRules, modeFor, objectRules, OWN, readyFurniture, type Numbers, type SettingValue } from 'furnicrazy-core/content';
-import type { ClientMessage, Place, Snapshot, WireDebris } from 'furnicrazy-core/protocol';
+import { Slimmer, type ClientMessage, type Place, type SlimSnapshot, type Snapshot, type WireDebris } from 'furnicrazy-core/protocol';
 import { Projector } from './projector.ts';
 
 export const TICKS_PER_SNAPSHOT = 2;
@@ -42,6 +44,7 @@ interface Seat {
   fewest: [now: number, before: number];
   ack: number;
   projector: Projector;
+  slimmer: Slimmer;
   /** Plays instead of somebody at a keyboard. */
   computer: Computer | null;
 }
@@ -60,6 +63,12 @@ function ownBody(body: Body): Body {
   return { ...body, id: 0, actor: { ...actor, action: actor.action && { ...actor.action, hits: {} } } };
 }
 
+/** Chance that nobody can work out from what it has led to. Drawn anew for whatever asks. */
+function unguessable(): RandomState {
+  const bytes = randomBytes(16);
+  return [0, 4, 8, 12].map((at) => bytes.readInt32LE(at)) as RandomState;
+}
+
 /** One match, from the first tick to the last. Knows players only by number. */
 export class Match {
   readonly scene: SceneFile;
@@ -75,11 +84,10 @@ export class Match {
     players: { id: number; kind: string; computer?: boolean }[],
     settings: Record<string, SettingValue>,
     { ownHouse, numbers }: { ownHouse: SceneFile | null; numbers: Numbers },
-    seed: number,
     /** The house of the match before this one. */
     before?: string,
   ) {
-    this.scene = settings.house === OWN && ownHouse ? ownHouse : houseFor(String(settings.house), seed, players.length, before);
+    this.scene = settings.house === OWN && ownHouse ? ownHouse : houseFor(String(settings.house), randomInt(2 ** 31), players.length, before);
     this.numbers = numbers;
     this.rules = makeRules(modeFor(settings), numbers);
     const scene = compileScene(sceneSchema.parse(this.scene), objectRules);
@@ -88,7 +96,7 @@ export class Match {
       this.rules,
       players.map((p) => p.kind),
       readyFurniture(),
-      seed,
+      unguessable,
     );
     this.world = world;
     if (players.some((p) => p.computer)) Computer.prepare(world);
@@ -103,7 +111,8 @@ export class Match {
         fewest: [0, 0],
         ack: 0,
         projector: new Projector(),
-        computer: p.computer ? new Computer(seed + i) : null,
+        slimmer: new Slimmer(),
+        computer: p.computer ? new Computer(unguessable) : null,
       });
     });
   }
@@ -157,7 +166,7 @@ export class Match {
   isAlive = (player: number) => this.bodyOf(player) !== undefined || this.repairOf(player) !== undefined;
 
   /** Everything `player` may know now. Whoever is out sees the whole house, but still not which furniture is a player. */
-  snapshot(player: number): Snapshot {
+  snapshot(player: number): SlimSnapshot {
     const seat = this.seats.get(player)!;
     const { world, rules } = this;
     const body = this.bodyOf(player);
@@ -165,10 +174,10 @@ export class Match {
     // Whoever comes back sees no more than before, or breaking would be a way to look around.
     const eyes = body ?? repair?.body;
     const view = eyes && viewOf(world, rules, eyes);
-    const { bodies, thrown } = view ?? wholeView(world, rules);
+    const { bodies, thrown } = view ?? wholeView(world);
     if (this.texts.tick !== world.tick) this.texts = { tick: world.tick, of: new Map() };
     const { on, off } = seat.projector.update([...bodies, ...thrown], world.tick, world.hz, this.texts.of);
-    return {
+    const snapshot: Snapshot = {
       t: 'snap',
       tick: world.tick,
       ack: seat.ack,
@@ -181,6 +190,7 @@ export class Match {
       debris: (view ? view.debris : world.debris).map(wireDebris),
       movers: (view ? view.movers : world.movers).map(({ id, open, opening }) => [id, open, opening]),
     };
+    return seat.slimmer.slim(snapshot);
   }
 
   /** The next snapshot tells `player` everything again. */
@@ -188,6 +198,7 @@ export class Match {
     const seat = this.seats.get(player);
     if (!seat) return;
     seat.projector.forget();
+    seat.slimmer.forget();
     seat.waiting = [];
     seat.ack = 0;
     seat.fewest = [0, 0];

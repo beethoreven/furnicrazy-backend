@@ -26,6 +26,8 @@ export class PublishedNumbers {
   private readonly address: string;
   private readonly api: string;
   private asked = Number.NEGATIVE_INFINITY;
+  /** What was read last. The same again needs no checking, which would hold up the matches that are being played. */
+  private text: string | null = null;
   /** Whether `current` has been read since this process started. */
   private hasRead = false;
 
@@ -53,6 +55,7 @@ export class PublishedNumbers {
   }
 
   private take(text: string): boolean {
+    if (text === this.text) return true;
     const found = readPublished(text);
     if (!found.numbers) {
       console.warn(`published numbers not used: ${found.issues.slice(0, 5).join('; ')}`);
@@ -60,6 +63,7 @@ export class PublishedNumbers {
     }
     if (found.skipped.length > 0) console.warn(`published numbers passed over: ${found.skipped.join(', ')}`);
     this.current = found.numbers;
+    this.text = text;
     this.hasRead = true;
     return true;
   }

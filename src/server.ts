@@ -8,6 +8,7 @@ import type { Config } from './config.ts';
 import { Limiter } from './limiter.ts';
 import { PublishedNumbers } from './numbers.ts';
 import { Room, type Brought, type Line } from './room.ts';
+import { Traffic } from './traffic.ts';
 import { takeTurns } from './turns.ts';
 
 /** Without characters that are easily mistaken for others. */
@@ -18,6 +19,8 @@ const HEARTBEAT_SECONDS = 20;
 const HELLO_SECONDS = 10;
 /** So many connections above the limit still get an answer, namely that there are too many. */
 const SPARE_CONNECTIONS = 20;
+/** Checking a house keeps everything else waiting, so there are only so many in a short time, whoever brings them. */
+const houseChecks = () => new Limiter(3, 2);
 /** What Google states about somebody is about a kilobyte. */
 const SIGN_IN_BYTES = 8192;
 /** Above this many bytes on their way, snapshots wait. */
@@ -30,6 +33,8 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
   const rooms = new Map<string, Room>();
   const published = new PublishedNumbers(config.numbersAddress);
   void published.refresh();
+  const checks = houseChecks();
+  const traffic = new Traffic(config.maxDailyMegabytes);
   const http = createServer((request, response) => {
     const origin = request.headers.origin ?? '';
     const allowed = config.origins.includes(origin);
@@ -43,9 +48,8 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       });
       response.end(JSON.stringify(body));
     };
+    // Asked every few seconds, all day long, by anybody: it does nothing, and says nothing about whether somebody plays.
     if (request.method === 'GET' && request.url === '/health') {
-      void published.refresh();
-      const matches = [...rooms.values()].filter((r) => r.isPlaying).length;
       return answer(200, {
         ok: true,
         protocol: PROTOCOL,
@@ -55,9 +59,13 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
         // Whether the settings are there: where newer numbers are read, and who may sign in.
         followsNumbers: config.numbersAddress !== '',
         signIn: accounts.isSetUp,
-        rooms: rooms.size,
-        matches,
       });
+    }
+    // For whoever has just published numbers and wants to know when they have arrived.
+    if (request.method === 'GET' && request.url === '/numbers') {
+      if (!allowed) return answer(404, {});
+      void published.refresh().then(() => answer(200, { numbers: published.mark }));
+      return;
     }
     if (request.url?.startsWith('/auth/')) {
       if (!allowed) return answer(404, {});
@@ -87,13 +95,16 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       if (!pass || !accounts.permits(pass.account)) return answer(401, { issues: [] });
     }
     if (!room.mayBring(seat)) return answer(403, { issues: [] });
-    if (!room.takeUpload(what as Brought)) return answer(429, { issues: ['too many files at once'] });
+    if (!room.takeUpload(what as Brought) || (what === 'house' && !checks.take())) return answer(429, { issues: ['too many files at once'] });
     readText(request, HOUSE_BYTES)
       .then((text) => {
         const issues = text === null ? [`the file is larger than ${HOUSE_BYTES / 1024} KiB`] : room.bring(what as Brought, seat, text);
         answer(issues === null ? 403 : issues.length > 0 ? 422 : 200, { issues: issues ?? [] });
       })
-      .catch(() => request.destroy());
+      .catch((error: unknown) => {
+        console.error(`a file was not read: ${reasonOf(error)}`);
+        request.destroy();
+      });
   });
   const sockets = new WebSocketServer({
     server: http,
@@ -118,9 +129,23 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
     return room;
   };
 
-  sockets.on('connection', (socket) => {
-    const line = lineTo(socket);
+  const perAddress = new Map<string, number>();
+  sockets.on('connection', (socket, request: IncomingMessage) => {
+    // Before anything else: an error that nobody listens to would end the whole server.
+    socket.on('error', () => socket.terminate());
+    const line = lineTo(socket, traffic);
     if (sockets.clients.size > config.maxConnections) return line.close('busy');
+    const address = addressOf(request);
+    if (address) {
+      const others = perAddress.get(address) ?? 0;
+      if (others >= config.maxPerAddress) return line.close('busy');
+      perAddress.set(address, others + 1);
+      socket.on('close', () => {
+        const left = perAddress.get(address)! - 1;
+        if (left > 0) perAddress.set(address, left);
+        else perAddress.delete(address);
+      });
+    }
     const flow = new Limiter(LIMITS.messagesPerSecond, 1 / LIMITS.messagesPerSecond);
     let place: { room: Room; id: number } | null = null;
     let heard = true;
@@ -131,7 +156,6 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       socket.ping();
     }, HEARTBEAT_SECONDS * 1000);
     socket.on('pong', () => (heard = true));
-    socket.on('error', () => socket.terminate());
     socket.on('close', () => {
       clearTimeout(greeting);
       clearInterval(heartbeat);
@@ -157,10 +181,14 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
   const clock = setInterval(() => {
     const now = seconds();
     for (const [code, room] of rooms) {
-      room.run(now);
-      if (room.emptySince !== null && now - room.emptySince > EMPTY_ROOM_SECONDS) rooms.delete(code);
+      // A mistake in one room is the end of that room, not of everybody's.
+      if (!attempt('a room', () => room.run(now))) {
+        rooms.delete(code);
+        attempt('closing a room', () => room.close('unknown_room'));
+      } else if (room.emptySince !== null && now - room.emptySince > EMPTY_ROOM_SECONDS) rooms.delete(code);
     }
-    takeTurns(rooms.values(), config.maxMatches, now);
+    if (traffic.isUsedUp()) for (const room of rooms.values()) room.turnDown('今天玩的人太多，伺服器的流量用完了。明天早上八點以後再來。');
+    attempt('taking turns', () => takeTurns(rooms.values(), config.maxMatches, now));
   }, 1000 / 60);
 
   http.listen(config.port);
@@ -174,6 +202,31 @@ export function startServer(config: Config, accounts = new Accounts(config.accou
       await new Promise((done) => http.close(done));
     },
   };
+}
+
+const reasonOf = (error: unknown) => (error instanceof Error ? `${error.name}: ${error.message}` : 'unknown reason');
+let lastFailure = '';
+/** Goes on whatever happens. The same mistake over and over is written down once. */
+function attempt(what: string, work: () => void): boolean {
+  try {
+    work();
+    return true;
+  } catch (error) {
+    const failure = `${what} failed: ${error instanceof Error ? error.stack : reasonOf(error)}`;
+    if (failure !== lastFailure) console.error((lastFailure = failure));
+    return false;
+  }
+}
+
+/**
+ * Where a connection comes from, or null if that is not known, as in local use. The service in front of this server writes
+ * this field itself; `x-forwarded-for` also contains whatever the other side has written into it. A household shares the
+ * first half of an IPv6 address.
+ */
+function addressOf({ headers }: IncomingMessage): string | null {
+  const address = headers['cf-connecting-ip'];
+  if (typeof address !== 'string' || address === '') return null;
+  return address.includes(':') ? address.split('::')[0]!.split(':').slice(0, 4).join(':') : address;
 }
 
 /** Takes what Google states about somebody, once, and gives a pass of our own for it. */
@@ -212,9 +265,12 @@ function unpack(data: Buffer): unknown {
   }
 }
 
-function lineTo(socket: WebSocket): Line {
+function lineTo(socket: WebSocket, traffic: Traffic): Line {
   const send = (message: ServerMessage) => {
-    if (socket.readyState === socket.OPEN) socket.send(packr.pack(message));
+    if (socket.readyState !== socket.OPEN) return;
+    const data = packr.pack(message);
+    traffic.add(data.length);
+    socket.send(data);
   };
   return {
     send,

@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { Packr } from 'msgpackr';
 import { CORE_VERSION, PROTOCOL, type ClientMessage, type ServerMessage } from 'furnicrazy-core/protocol';
 import { practiceHouse } from 'furnicrazy-core/content';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { Accounts } from '../src/accounts.ts';
 import { startServer } from '../src/server.ts';
@@ -16,14 +16,23 @@ let server: ReturnType<typeof startServer>;
 let address = '';
 
 beforeAll(async () => {
-  server = startServer({ port: 0, origins: [page], maxMatches: 8, maxConnections: 20, numbersAddress: '', accounts });
+  server = startServer({
+    port: 0,
+    origins: [page],
+    maxMatches: 8,
+    maxConnections: 20,
+    maxPerAddress: 4,
+    maxDailyMegabytes: 1000,
+    numbersAddress: '',
+    accounts,
+  });
   await new Promise((done) => server.http.once('listening', done));
   address = `127.0.0.1:${(server.http.address() as AddressInfo).port}`;
 });
 afterAll(() => server.stop());
 
-function connect(origin = page) {
-  const socket = new WebSocket(`ws://${address}/ws`, { origin });
+function connect(origin = page, headers: Record<string, string> = {}) {
+  const socket = new WebSocket(`ws://${address}/ws`, { origin, headers });
   const got: ServerMessage[] = [];
   socket.on('message', (data) => got.push(packr.unpack(data as Buffer)));
   const until = async <T extends ServerMessage['t']>(t: T, seconds = 3) => {
@@ -47,7 +56,13 @@ function connect(origin = page) {
 describe('server', () => {
   it('answers that it is awake, and which numbers it uses', async () => {
     const response = await fetch(`http://${address}/health`);
-    expect(await response.json()).toMatchObject({ ok: true, core: CORE_VERSION, numbers: fingerprint(PUBLISHED) });
+    const said = (await response.json()) as object;
+    expect(said).toMatchObject({ ok: true, core: CORE_VERSION, numbers: fingerprint(PUBLISHED) });
+    // Nothing from which anybody could tell when somebody plays.
+    expect(Object.keys(said).toSorted()).toEqual(['core', 'followsNumbers', 'numbers', 'ok', 'protocol', 'signIn']);
+    const numbers = await fetch(`http://${address}/numbers`, { headers: { origin: page } });
+    expect(await numbers.json()).toEqual({ numbers: fingerprint(PUBLISHED) });
+    expect((await fetch(`http://${address}/numbers`)).status).toBe(404);
   });
 
   it('plays a match between two real connections', async () => {
@@ -121,7 +136,16 @@ describe('server', () => {
   });
 
   it('opens any number of rooms, and lets matches take turns', async () => {
-    const small = startServer({ port: 0, origins: [page], maxMatches: 1, maxConnections: 6, numbersAddress: '', accounts });
+    const small = startServer({
+      port: 0,
+      origins: [page],
+      maxMatches: 1,
+      maxConnections: 6,
+      maxPerAddress: 6,
+      maxDailyMegabytes: 1000,
+      numbersAddress: '',
+      accounts,
+    });
     await new Promise((done) => small.http.once('listening', done));
     const usual = address;
     address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
@@ -154,7 +178,7 @@ describe('server', () => {
       const second = await pair();
       expect(await second[1].until('queue')).toMatchObject({ ahead: 0 });
       expect(second[1].got.findLast((m) => m.t === 'room')).toMatchObject({ phase: 'lobby', waiting: true });
-      expect(await (await fetch(`http://${address}/health`)).json()).toMatchObject({ matches: 1 });
+      expect([...small.rooms.values()].filter((r) => r.isPlaying)).toHaveLength(1);
       for (const c of first) c.send({ t: 'leave' });
       await second[1].until('start', 6);
       const extra = [connect(), connect(), connect()];
@@ -166,6 +190,68 @@ describe('server', () => {
       await small.stop();
     }
   }, 15_000);
+
+  it('goes on when somebody who is turned away sends nonsense, and when a room breaks', async () => {
+    const small = startServer({
+      port: 0,
+      origins: [page],
+      maxMatches: 1,
+      maxConnections: 1,
+      maxPerAddress: 1,
+      maxDailyMegabytes: 1000,
+      numbersAddress: '',
+      accounts,
+    });
+    await new Promise((done) => small.http.once('listening', done));
+    const usual = address;
+    address = `127.0.0.1:${(small.http.address() as AddressInfo).port}`;
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const first = connect();
+      await first.opened;
+      first.hello();
+      const { room } = await first.until('welcome');
+      const second = connect();
+      await second.opened;
+      const gone = new Promise((done) => second.socket.once('close', done));
+      // A frame that no client may send: it is not masked.
+      (second.socket as unknown as { _socket: { write(data: Buffer): void } })._socket.write(Buffer.from([0x82, 0x01, 0x00]));
+      await gone;
+      expect((await fetch(`http://${address}/health`)).status).toBe(200);
+      small.rooms.get(room)!.run = () => {
+        throw new Error('broken on purpose');
+      };
+      expect((await first.until('bye')).why).toBe('unknown_room');
+      expect(small.rooms.size).toBe(0);
+      expect(quiet).toHaveBeenCalled();
+      expect((await fetch(`http://${address}/health`)).status).toBe(200);
+      first.socket.close();
+    } finally {
+      quiet.mockRestore();
+      address = usual;
+      await small.stop();
+    }
+  });
+
+  it('lets one address have only so many connections, if it is told where they come from', async () => {
+    const from = (ip: string) => connect(page, { 'cf-connecting-ip': ip });
+    const four = Array.from({ length: 4 }, (_, i) => from(`2001:db8:1:2::${i + 1}`));
+    await Promise.all(four.map((c) => c.opened));
+    const fifth = from('2001:db8:1:2:aaaa::9');
+    expect((await fifth.until('bye')).why).toBe('busy');
+    const other = from('203.0.113.7');
+    await other.opened;
+    other.hello();
+    await other.until('welcome');
+    // Whoever goes makes room.
+    four[0]!.socket.close();
+    await new Promise((r) => setTimeout(r, 100));
+    const again = from('2001:db8:1:2::5');
+    await again.opened;
+    again.hello();
+    await again.until('welcome');
+    for (const c of [...four, fifth, other, again]) c.socket.close();
+  });
 
   it('turns away other pages, other versions, nonsense and oversized messages', async () => {
     expect(await connect('https://elsewhere.example').opened).toBe(false);

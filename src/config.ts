@@ -15,6 +15,13 @@ export const config = {
   /** Matches at the same time; rooms in which nobody plays cost next to nothing. */
   maxMatches: count(process.env.MAX_MATCHES, 2),
   maxConnections: count(process.env.MAX_CONNECTIONS, 100),
+  /** From one address, which a whole family may share. */
+  maxPerAddress: count(process.env.MAX_PER_ADDRESS, 20),
+  /**
+   * What may be sent in a day before no more matches begin, in megabytes. The month has a limit too, and once that is reached
+   * everything else on the same account stands still as well.
+   */
+  maxDailyMegabytes: count(process.env.MAX_DAILY_MEGABYTES, 1000),
   /** Where newer published numbers can be read; without it those that came with the program are used. */
   numbersAddress: process.env.NUMBERS_URL ?? '',
   /** Who may use the back office. Without all three, nobody. */

@@ -1,7 +1,7 @@
-import { classic, houses } from 'furnicrazy-core/content';
+import { classic, houses, practiceHouse } from 'furnicrazy-core/content';
 import type { World } from 'furnicrazy-core';
 import type { Snapshot } from 'furnicrazy-core/protocol';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { PublishedNumbers } from '../src/numbers.ts';
 import { takeTurns } from '../src/turns.ts';
 import { Client, setUp } from './helpers.ts';
@@ -68,7 +68,9 @@ describe('lobby', () => {
     expect(room.join(new Client(), '9', undefined, 0)).toBe('full');
     room.leave(clients[0]!.id, clients[0]!, 0);
     expect(clients[1]!.last('room').players.find((p) => p.host)!.id).toBe(clients[1]!.id);
-    run(21);
+    run(118);
+    expect(clients[1]!.last('room').players).toHaveLength(8);
+    run(3);
     expect(clients[1]!.last('room').players).toHaveLength(7);
   });
 });
@@ -95,7 +97,7 @@ describe('the eight slots of a room', () => {
     expect(slotsOf(host)).toContain('6:*電腦 1');
     // A place that somebody has left is empty again.
     room.leave(guest.id, guest, 0);
-    run(21);
+    run(121);
     expect(slotsOf(host).some((s) => s.startsWith('1:'))).toBe(false);
   });
 
@@ -178,6 +180,109 @@ describe('a room that nobody uses', () => {
   });
 });
 
+describe('beginning', () => {
+  it('stays in the lobby and says why when the house does not hold what everybody has picked', () => {
+    const { room, clients, run, start } = setUp(['1', '2', '3', '4', '5', '6', '7', '8']);
+    for (const c of clients) room.receive(c.id, c, { t: 'pick', kind: 'sofa' });
+    const tiny = structuredClone(practiceHouse.scene);
+    tiny.zones = [
+      { id: 'all', surface: tiny.surfaces[0]!.id, area: [...tiny.zones[0]!.area.slice(0, 2), 130, 130] as [number, number, number, number], max: 1 },
+    ];
+    Object.assign(room, { ownHouse: tiny, settings: { ...clients[0]!.last('room').settings, house: 'own' } });
+    const quiet = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    start();
+    run(1);
+    quiet.mockRestore();
+    expect(room.isPlaying).toBe(false);
+    expect(clients[3]!.last('chat')).toMatchObject({ from: '', text: expect.stringContaining('擺不下') });
+    expect(clients[3]!.last('room')).toMatchObject({ phase: 'lobby', waiting: false });
+    // Another house, and it goes on.
+    Object.assign(room, { ownHouse: practiceHouse.scene });
+    start();
+    expect(room.isPlaying).toBe(true);
+  });
+
+  it('takes along whoever has just lost the connection, but nobody who has been away for longer', () => {
+    const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
+    run(1);
+    const [, second, third] = clients as [Client, Client, Client];
+    room.leave(third.id, third, time());
+    run(25);
+    room.leave(second.id, second, time());
+    room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at: 5, computer: true });
+    run(1);
+    start();
+    expect(room.isPlaying).toBe(true);
+    const [back, late] = [new Client(), new Client()];
+    expect(room.join(back, 'x', second.last('welcome').seat, time())).toBe(second.id);
+    // Two people and a computer play.
+    expect(back.last('start').left).toBe(3);
+    expect(room.join(late, 'x', third.last('welcome').seat, time())).toBe('started');
+    run(0.2);
+    expect(back.last('snap').me).not.toBeNull();
+  });
+});
+
+describe('the results', () => {
+  const over = () => {
+    const all = setUp();
+    all.start();
+    all.run(0.5);
+    all.room.receive(all.clients[1]!.id, all.clients[1]!, { t: 'leave' });
+    all.run(4);
+    expect(all.clients[0]!.last('room').phase).toBe('results');
+    return all;
+  };
+
+  it('let others in, and whoever has been away back in', () => {
+    const { room, clients, run, time } = over();
+    const next = new Client();
+    expect(room.join(next, '丙', undefined, time())).toBeTypeOf('number');
+    room.leave(clients[0]!.id, clients[0]!, time());
+    run(40);
+    const back = new Client();
+    expect(room.join(back, 'x', clients[0]!.last('welcome').seat, time())).toBe(clients[0]!.id);
+    expect(back.last('over').places).toHaveLength(2);
+    expect(back.last('room').players.find((p) => p.host)!.id).toBe(clients[0]!.id);
+  });
+
+  it('give way to the lobby after a minute, also when nobody is there', () => {
+    const { clients, run } = over();
+    run(57);
+    expect(clients[0]!.last('room').phase).toBe('results');
+    run(5);
+    expect(clients[0]!.last('room').phase).toBe('lobby');
+    const other = over();
+    other.room.leave(other.clients[0]!.id, other.clients[0]!, other.time());
+    other.run(65);
+    const guest = new Client();
+    expect(other.room.join(guest, '丁', undefined, other.time())).toBeTypeOf('number');
+    expect(guest.last('room').phase).toBe('lobby');
+  });
+});
+
+describe('coming back', () => {
+  it('works again and again, but not without end in a short time', () => {
+    const { room, clients, start, run, time } = setUp();
+    start();
+    run(0.5);
+    const { seat } = clients[1]!.last('welcome');
+    const answers = Array.from({ length: 10 }, () => room.join(new Client(), 'x', seat, time()));
+    expect(answers.slice(0, 8)).toEqual(Array(8).fill(clients[1]!.id));
+    expect(answers.at(-1)).toBe('busy');
+  });
+
+  it('says why no match can begin, instead of waiting for nothing', () => {
+    const { room, clients } = setUp();
+    room.receive(clients[1]!.id, clients[1]!, { t: 'ready', on: true });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'start' });
+    room.turnDown('明天再來');
+    room.turnDown('明天再來');
+    expect(clients[1]!.all('chat').map((m) => m.text)).toEqual(['明天再來']);
+    expect(clients[1]!.last('room').waiting).toBe(false);
+  });
+});
+
 describe('leaving on purpose', () => {
   it('frees the place in the lobby at once, and the room when nobody is left', () => {
     const { room, clients, run } = setUp();
@@ -201,6 +306,17 @@ describe('leaving on purpose', () => {
     room.receive(clients[2]!.id, clients[2]!, { t: 'leave' });
     run(4);
     expect(clients[0]!.last('over').places[0]).toMatchObject({ name: '甲', place: 1 });
+  });
+
+  it('is for good: nothing more is told, and nobody comes back to look on', () => {
+    const { room, clients, run, start, time } = setUp(['甲', '乙', '丙']);
+    start();
+    run(0.5);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'leave' });
+    const heard = clients[1]!.got.length;
+    run(2);
+    expect(clients[1]!.got).toHaveLength(heard);
+    expect(room.join(new Client(), 'x', clients[1]!.last('welcome').seat, time())).toBe('started');
   });
 });
 
@@ -259,7 +375,7 @@ describe('match', () => {
     run(0.1);
     const fresh: Snapshot = again.all('snap')[0]!;
     expect(fresh.me).not.toBeNull();
-    expect(fresh.on.length).toBeGreaterThan(0);
+    expect(fresh.me!.kind).toBe(again.last('room').pick);
     expect(room.join(new Client(), 'late', undefined, time())).toBe('started');
   });
 

@@ -1,18 +1,24 @@
-import type { Farewell, ServerMessage } from 'furnicrazy-core/protocol';
+import { Filler, type Farewell, type ServerMessage, type SlimSnapshot, type Snapshot } from 'furnicrazy-core/protocol';
 import type { PublishedNumbers } from '../src/numbers.ts';
 import { Room, type Line } from '../src/room.ts';
 import { takeTurns } from '../src/turns.ts';
 
-type Of<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
+/** What a client has heard, with every snapshot filled up again. */
+type Heard = Exclude<ServerMessage, SlimSnapshot> | Snapshot;
+type Of<T extends Heard['t']> = Extract<Heard, { t: T }>;
 export class Client implements Line {
-  got: ServerMessage[] = [];
+  got: Heard[] = [];
+  private filler = new Filler();
   closed: Farewell | null = null;
   id = 0;
-  send = (message: ServerMessage) => void this.got.push(structuredClone(message));
+  send = (message: ServerMessage) => {
+    if (message.t === 'start') this.filler = new Filler();
+    this.got.push(structuredClone(message.t === 'snap' ? this.filler.fill(message) : message));
+  };
   isClear = () => true;
   close = (why: Farewell) => void (this.closed = why);
-  all = <T extends ServerMessage['t']>(t: T) => this.got.filter((m): m is Of<T> => m.t === t);
-  last = <T extends ServerMessage['t']>(t: T) => this.all(t).at(-1)!;
+  all = <T extends Heard['t']>(t: T) => this.got.filter((m): m is Of<T> => m.t === t);
+  last = <T extends Heard['t']>(t: T) => this.all(t).at(-1)!;
 }
 
 export function setUp(names = ['甲', '乙'], published?: PublishedNumbers) {

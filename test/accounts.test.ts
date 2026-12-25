@@ -84,7 +84,10 @@ describe('a pass', () => {
 
 describe('the server', () => {
   const start = async (accounts: Accounts) => {
-    const server = startServer({ port: 0, origins: [page], maxMatches: 2, maxConnections: 20, numbersAddress: '', accounts: config }, accounts);
+    const server = startServer(
+      { port: 0, origins: [page], maxMatches: 2, maxPerAddress: 20, maxDailyMegabytes: 1000, maxConnections: 20, numbersAddress: '', accounts: config },
+      accounts,
+    );
     await new Promise((done) => server.http.once('listening', done));
     const ask = async (path: string, init: RequestInit = {}, origin = page) => {
       const response = await fetch(`http://127.0.0.1:${(server.http.address() as AddressInfo).port}${path}`, {

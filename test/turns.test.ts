@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Room } from '../src/room.ts';
+import { Room } from '../src/room.ts';
 import { takeTurns } from '../src/turns.ts';
-import { setUp } from './helpers.ts';
+import { Client, setUp } from './helpers.ts';
 
 /** Several rooms on one clock, with at most `most` matches at once, of a minute each. */
 function rooms(count: number, most: number) {
@@ -105,6 +105,88 @@ describe('taking turns', () => {
     run(70);
     expect(playing()).toEqual([]);
   });
+
+  it('forgets that wish also when the host leaves on purpose', () => {
+    const { all, run, ask, playing } = rooms(2, 1);
+    const { room, clients } = all[1]!;
+    room.receive(clients[0]!.id, clients[0]!, { t: 'slot', at: 4, computer: true });
+    run(0.1);
+    ask(0);
+    run(0.1);
+    ask(1);
+    run(0.1);
+    room.receive(clients[1]!.id, clients[1]!, { t: 'ready', on: false });
+    room.receive(clients[0]!.id, clients[0]!, { t: 'leave' });
+    run(1);
+    room.leave(clients[0]!.id, clients[0]!, 1);
+    run(70);
+    expect(playing()).toEqual([]);
+  });
+
+  it('does not count the time in line as doing nothing', () => {
+    const { run, ask, send, playing } = rooms(3, 1);
+    send(0, { t: 'setting', id: 'seconds', value: '480' });
+    run(0.1);
+    for (const i of [0, 1, 2]) {
+      ask(i);
+      run(0.1);
+    }
+    // Somebody goes on playing in the first room, so that it lasts to its end.
+    for (let seq = 1; seq < 100 && playing()[0] === 0; seq++) {
+      send(0, { t: 'in', seq, mx: 1, my: 0 });
+      run(10);
+    }
+    expect(playing()).toEqual([1]);
+    run(40);
+    expect(playing()).toEqual([1]);
+  });
+
+  it('puts a room that has just been opened behind the others', () => {
+    const { all, run, ask, told } = rooms(2, 1);
+    run(5);
+    ask(0);
+    run(5);
+    ask(1);
+    run(1);
+    const [host, guest] = [new Client(), new Client()];
+    const room = new Room('NEWER');
+    host.id = room.join(host, 'a', undefined, 11) as number;
+    guest.id = room.join(guest, 'b', undefined, 11) as number;
+    room.receive(guest.id, guest, { t: 'ready', on: true });
+    room.receive(host.id, host, { t: 'start' });
+    takeTurns([...all.map((r) => r.room), room], 1, 12);
+    expect(host.last('queue').ahead).toBe(1);
+    expect(told(1).ahead).toBe(0);
+  });
+
+  it('lets computers play to the end for whoever still looks on, also when others wait', () => {
+    const { all, run, ask, send, playing } = rooms(2, 1);
+    send(0, { t: 'setting', id: 'seconds', value: '480' });
+    const { room, clients } = all[0]!;
+    run(0.1);
+    ask(0);
+    run(1);
+    const match = (room as unknown as { match: { remove(id: number): void; isAlive(id: number): boolean; world: { over: boolean } } }).match;
+    ask(1);
+    // As if both of them were out, and two computers were left.
+    match.isAlive = () => false;
+    run(320);
+    expect(playing()).toEqual([0]);
+    for (const c of clients) room.leave(c.id, c, 321);
+    run(5);
+    expect(room.isWatched).toBe(false);
+  });
+
+  it('ends a match without a limit that everybody has forgotten, also when nobody waits', () => {
+    const { run, ask, send, playing } = rooms(1, 1);
+    send(0, { t: 'setting', id: 'seconds', value: '0' });
+    run(0.1);
+    ask(0);
+    run(2390);
+    expect(playing()).toEqual([0]);
+    run(20);
+    expect(playing()).toEqual([]);
+  }, 30_000);
 
   it('does not wait for a room that everybody has left', () => {
     const { all, run, ask, told } = rooms(3, 1);

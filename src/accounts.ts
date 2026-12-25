@@ -55,10 +55,14 @@ export class Accounts {
     try {
       const { payload } = await jwtVerify(idToken, this.googleKeys, { issuer: GOOGLE, audience: this.config.googleClientId });
       const { sub, email, email_verified: isConfirmed } = payload;
-      return sub && typeof email === 'string' && isConfirmed === true ? { sub, email } : null;
-    } catch {
-      return null;
+      if (sub && typeof email === 'string' && isConfirmed === true) return { sub, email };
+      console.warn('sign-in refused: the address is not confirmed');
+    } catch (error) {
+      // Only what kind of mistake it was, and in which field: nothing of what was sent.
+      const { code, claim } = error as { code?: unknown; claim?: unknown };
+      console.warn(`sign-in refused: ${typeof code === 'string' ? code : 'keys not read'}${typeof claim === 'string' ? ` (${claim})` : ''}`);
     }
+    return null;
   }
 
   permits = ({ email }: Account) => this.config.permittedUsers.includes(email.toLowerCase());
